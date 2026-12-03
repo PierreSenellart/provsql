@@ -11,7 +11,7 @@
 #   test/bench/method_choice_bench.sh <new database> <output directory>
 #
 # Environment: REPS (runs per request, default 10), TIMEOUT (limit of a request
-# to the chooser, default 600s), NAMED_TIMEOUT (limit of a call by name,
+# to the chooser, in seconds, default 600s), NAMED_TIMEOUT (limit of a call by name,
 # default 60s).  Output: choice.csv, own.csv, times.csv, tokens.csv, summary.txt,
 # versions.txt.
 set -u -o pipefail
@@ -155,11 +155,15 @@ REQUESTS=("exact|exact|" "rel0.1|relative|epsilon=0.1,delta=0.05"
 # call <token> <method> <args> <timeout> [verbose]: "ms;method;value" of one new session
 call() {
   local a=NULL; [ -n "$3" ] && a="'$3'"
-  PGOPTIONS="-c lc_messages=C -c statement_timeout=$4" psql -d "$DB" -XAtq \
+  # If the server ignores statement_timeout, stop waiting 30s past the limit and
+  # count a timeout; its backend may go on running, hence the warning
+  { PGOPTIONS="-c lc_messages=C -c statement_timeout=$4" timeout "$(( ${4%s} + 30 ))" psql -d "$DB" -XAtq \
     -c "SET search_path TO public, provsql" -c "SELECT probability_evaluate('$WARM'::uuid)" \
     -c "SET provsql.last_eval_method=''" -c "SET provsql.verbose_level=${5:-0}" -c '\timing on' \
     -c "SELECT probability_evaluate('$1'::uuid,'$2',$a)" -c '\timing off' \
-    -c "SHOW provsql.last_eval_method" 2>&1 </dev/null | awk '
+    -c "SHOW provsql.last_eval_method" 2>&1 </dev/null
+    [ $? -eq 124 ] && { echo "statement timeout"
+      echo "$2 ignored statement_timeout: its backend may still be running" >&2; }; } | awk '
       /statement timeout/{err="timeout"} /ERROR/&&!/statement timeout/{err="error"}
       /kind=method/{own=$0; sub(/.* ms=/,"",own)}
       /^Time: /{ms=$2} /^[0-9.e+-]+$/{val=$0} {last=$0}
