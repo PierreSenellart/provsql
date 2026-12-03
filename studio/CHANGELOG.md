@@ -14,6 +14,19 @@ release workflow (`.github/workflows/studio-release.yml`) extracts the
 section matching the tag's version and embeds it under "What's
 changed" in the GitHub release notes.
 
+## [1.9.2] - 2026-12-03
+
+Companion release for ProvSQL extension 1.14.1, where `provenance()`
+over untracked data returns the semiring one instead of raising an
+error. Requires extension **>= 1.13.0**.
+
+### Changed
+
+- **Queries over untracked data.** Where mode no longer relies on the
+  error raised by earlier extensions to detect a query that reads no
+  tracked data. With extension 1.14.1, Temporal mode shows the rows of
+  such a query as valid at all times.
+
 ## [1.9.1] - 2026-11-17
 
 Companion release for ProvSQL extension 1.14.0, which splits a lineage

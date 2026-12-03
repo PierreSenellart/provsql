@@ -1187,7 +1187,7 @@ def create_app(
             diag = getattr(e, "diag", None)
             primary = ((diag.message_primary if diag and diag.message_primary
                         else str(e)) or "").strip()
-            # Before extension 1.15, a query that reads no provenance-tracked
+            # Before extension 1.14.1, a query that reads no provenance-tracked
             # relation failed here, provenance() having nothing to resolve
             # (since then it is the semiring one, valid at all times).
             # Translate that error into actionable guidance (a client error,

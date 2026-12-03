@@ -2511,7 +2511,7 @@ def _reads_no_tracked_data(cur, sql: str) -> bool:
     data, and only then, so planning the query under `LIMIT 0` (which runs
     nothing) and looking at its columns tells. Such a query has no
     where-provenance to show: `provenance()` gives every row the semiring
-    one (extension 1.15+; before, it raised the error `_NO_PROV_MARKER`
+    one (extension 1.14.1+; before, it raised the error `_NO_PROV_MARKER`
     matches). An error is not an answer: the wrap then reports it."""
     cur.execute("SAVEPOINT tracked_probe")
     try:
