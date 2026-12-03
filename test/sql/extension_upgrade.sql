@@ -335,6 +335,20 @@ SELECT prob_cache_stats()->>'hits' AS cache_hits,
 RESET provsql.prob_cache;
 RESET provsql.idp_fold;
 
+-- 1.14.1 surface check: gate_novalue exists, add_provenance analyzes the
+-- column it adds, and no function calls the generator of uuid-ossp where
+-- gen_random_uuid() is built in.
+CREATE TABLE upgrade_novalue AS SELECT 1 AS g;
+SELECT add_provenance('upgrade_novalue');
+SELECT count(*) AS provsql_stats FROM pg_stats
+ WHERE tablename = 'upgrade_novalue' AND attname = 'provsql';
+SELECT gate_novalue() AS novalue;
+SELECT count(*) AS old_generator_calls
+  FROM pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid
+ WHERE n.nspname = 'provsql' AND prosrc LIKE '%public.uuid_generate_v4()%'
+   AND current_setting('server_version_num')::int >= 130000;
+DROP TABLE upgrade_novalue;
+
 SET client_min_messages = WARNING;
 DROP TABLE upgrade_untracked,
            upgrade_empty, upgrade_sup_r, upgrade_sup_s, upgrade_sup,

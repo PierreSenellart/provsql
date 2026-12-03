@@ -160,3 +160,15 @@ cd|0.4000
 cache_hits|cache_misses
 1|1
 (1 row)
+add_provenance
+
+(1 row)
+provsql_stats
+1
+(1 row)
+novalue
+384a6dde-a33c-5f4d-b6f9-0e04a6b564e6
+(1 row)
+old_generator_calls
+0
+(1 row)
