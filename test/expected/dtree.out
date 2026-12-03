@@ -36,6 +36,12 @@ ERROR:  ProvSQL: d-tree: cost budget exceeded
 dtree_runs_unbudgeted
 t
 (1 row)
+bounds_shared
+t
+(1 row)
+shared_eq_pw
+t
+(1 row)
 remove_provenance
 
 (1 row)

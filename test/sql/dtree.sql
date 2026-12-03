@@ -126,6 +126,30 @@ SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree');
 RESET provsql.dtree_max_subproblems;
 SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree') > 0 AS dtree_runs_unbudgeted;
 
+-- Circuit with sharing, with 2^40 paths from the root to the innermost input:
+-- the bounds and the truth values take each gate once.  On 8 inputs, the exact
+-- evaluation has few assignments to consider.
+SET provsql.active = off;
+DO $$
+DECLARE x uuid[]; g uuid; i int;
+BEGIN
+  SELECT array_agg(provsql::uuid ORDER BY id) INTO x FROM dt;
+  g := x[1];
+  FOR i IN 1..40 LOOP
+    g := provenance_plus(ARRAY[provenance_times(g, x[2 + i % 3]),
+                               provenance_times(g, x[5 + i % 3])]);
+  END LOOP;
+  PERFORM set_config('dt.shared', g::text, false);
+END $$;
+RESET provsql.active;
+SET statement_timeout = '10s';
+SELECT probability_evaluate(current_setting('dt.shared')::uuid,'d-tree','epsilon=1')
+  BETWEEN 0 AND 1 AS bounds_shared;
+SELECT abs(probability_evaluate(current_setting('dt.shared')::uuid,'d-tree')
+         - probability_evaluate(current_setting('dt.shared')::uuid,'possible-worlds'))
+         < 1e-9 AS shared_eq_pw;
+RESET statement_timeout;
+
 SELECT remove_provenance('dt');
 DROP TABLE dt;
 RESET provsql.provenance;

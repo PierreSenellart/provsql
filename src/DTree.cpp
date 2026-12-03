@@ -326,7 +326,24 @@ struct GenContext {
   unsigned long steps = 0;
   unsigned long budget = 0;
   std::optional<std::chrono::steady_clock::time_point> deadline;
+  // Truth values and bounds under the current assignment, indexed by gate: an
+  // entry holds if its pass is that of the last newPass(), called whenever the
+  // assignment may have changed.  Without them, a gate is visited once per path
+  // that leads to it, exponentially many in a circuit with sharing.
+  unsigned long pass = 0;
+  std::vector<std::pair<unsigned long, bool> > truth = {};
+  std::vector<std::pair<unsigned long, DTreeInterval> > bound = {};
 };
+
+/// Forget the truth values and bounds of @p ctx.
+void newPass(GenContext &ctx)
+{
+  if(ctx.truth.empty()) {
+    ctx.truth.resize(ctx.c.getNbGates());
+    ctx.bound.resize(ctx.c.getNbGates());
+  }
+  ++ctx.pass;
+}
 
 inline unsigned long gid(gate_t g)
 {
@@ -385,31 +402,46 @@ bool determined(GenContext &ctx, gate_t g, const Assignment &A)
   return true;
 }
 
-/// Truth value of a fully-determined gate under @p A.
+/// Truth value of a fully-determined gate under @p A, which has not changed
+/// since the last newPass().
 bool evalDet(GenContext &ctx, gate_t g, const Assignment &A)
 {
+  auto &memo = ctx.truth[gid(g)];
+  if(memo.first == ctx.pass)
+    return memo.second;
+  provsql_poll_interrupt();
+  bool v;
   switch(ctx.c.getGateType(g)) {
   case BooleanGate::IN: {
     auto it = A.find(g);
-    if(it != A.end())
-      return it->second;
-    return ctx.c.getProb(g) >= 1.0; // a constant input (prob 0 or 1)
+    v = it != A.end() ? it->second
+                      : ctx.c.getProb(g) >= 1.0; // a constant input (prob 0 or 1)
+    break;
   }
   case BooleanGate::NOT:
-    return !evalDet(ctx, ctx.c.getWires(g)[0], A);
+    v = !evalDet(ctx, ctx.c.getWires(g)[0], A);
+    break;
   case BooleanGate::AND:
+    v = true;
     for(gate_t ch : ctx.c.getWires(g))
-      if(!evalDet(ctx, ch, A))
-        return false;
-    return true;
+      if(!evalDet(ctx, ch, A)) {
+        v = false;
+        break;
+      }
+    break;
   case BooleanGate::OR:
+    v = false;
     for(gate_t ch : ctx.c.getWires(g))
-      if(evalDet(ctx, ch, A))
-        return true;
-    return false;
+      if(evalDet(ctx, ch, A)) {
+        v = true;
+        break;
+      }
+    break;
   default:
     throw CircuitException("d-tree: unsupported gate in evalDet");
   }
+  memo = {ctx.pass, v};
+  return v;
 }
 
 /// Partition @p live into groups whose free-variable footprints are pairwise
@@ -468,6 +500,8 @@ gate_t genPivot(GenContext &ctx, const std::vector<gate_t> &live,
   return best;
 }
 
+/// Cheap sound interval of @p g under @p A, which has not changed since the last
+/// newPass().
 DTreeInterval genBound(GenContext &ctx, gate_t g, const Assignment &A);
 
 /// Cheap sound interval of @c op over @p children under @p A: independent
@@ -516,26 +550,34 @@ DTreeInterval genBoundGroup(GenContext &ctx, BooleanGate op,
 
 DTreeInterval genBound(GenContext &ctx, gate_t g, const Assignment &A)
 {
+  auto &memo = ctx.bound[gid(g)];
+  if(memo.first == ctx.pass)
+    return memo.second;
+  provsql_poll_interrupt();
+  DTreeInterval res;
   switch(ctx.c.getGateType(g)) {
   case BooleanGate::IN: {
     auto it = A.find(g);
-    if(it != A.end())
-      return {it->second ? 1.0 : 0.0, it->second ? 1.0 : 0.0};
-    double p = ctx.c.getProb(g);
+    double p = it != A.end() ? (it->second ? 1.0 : 0.0) : ctx.c.getProb(g);
     if(p < 0.0) p = 0.0;
     if(p > 1.0) p = 1.0;
-    return {p, p};
+    res = {p, p};
+    break;
   }
   case BooleanGate::NOT: {
     DTreeInterval b = genBound(ctx, ctx.c.getWires(g)[0], A);
-    return {1.0 - b.upper, 1.0 - b.lower};
+    res = {1.0 - b.upper, 1.0 - b.lower};
+    break;
   }
   case BooleanGate::AND:
   case BooleanGate::OR:
-    return genBoundGroup(ctx, ctx.c.getGateType(g), ctx.c.getWires(g), A);
+    res = genBoundGroup(ctx, ctx.c.getGateType(g), ctx.c.getWires(g), A);
+    break;
   default:
     throw CircuitException("d-tree: unsupported gate in genBound");
   }
+  memo = {ctx.pass, res};
+  return res;
 }
 
 /// Key identifying an exact subproblem: the (op, child set, assignment over the
@@ -575,6 +617,7 @@ DTreeInterval genRefine(GenContext &ctx, gate_t g, Assignment &A, double w)
     throw CircuitException("Interrupted");
   ++ctx.steps;
   checkBudget(ctx);
+  newPass(ctx);
 
   if(determined(ctx, g, A)) {
     double v = evalDet(ctx, g, A) ? 1.0 : 0.0;
@@ -611,6 +654,8 @@ DTreeInterval genRefineGroup(GenContext &ctx, BooleanGate op,
     throw CircuitException("Interrupted");
   ++ctx.steps;
   checkBudget(ctx);
+
+  newPass(ctx);
 
   // Drop children fixed by A (and short-circuit on an absorbing one).
   std::vector<gate_t> live;
