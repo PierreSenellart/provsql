@@ -10,16 +10,16 @@
 #
 #   test/bench/method_choice_bench.sh <new database> <output directory>
 #
-# Environment: REPS (runs per request, default 10), TIMEOUT (limit of a request
+# Environment: REPS (rounds, default 10), TIMEOUT (limit of a request
 # to the chooser, in seconds, default 600s), NAMED_TIMEOUT (limit of a call by name,
-# default 60s).  Output: choice.csv, own.csv, times.csv, tokens.csv, summary.txt,
-# versions.txt.
+# default 60s).  Output: choice.csv, own.csv, times.csv, tokens.csv, load.txt,
+# summary.txt, versions.txt.
 set -u -o pipefail
 DB=${1:?new database name}; OUT=${2:?output directory}
 REPS=${REPS:-10}; TIMEOUT=${TIMEOUT:-600s}; NAMED_TIMEOUT=${NAMED_TIMEOUT:-60s}
 METHODS="independent inversion-free mobius sieve tree-decomposition compilation possible-worlds d-tree d-tree-eps karp-luby stopping-rule monte-carlo"
 mkdir -p "$OUT" || exit 1
-for f in choice.csv own.csv times.csv summary.txt versions.txt; do
+for f in choice.csv own.csv times.csv load.txt summary.txt versions.txt; do
   [ -e "$OUT/$f" ] && { echo "$OUT/$f exists" >&2; exit 1; }
 done
 createdb "$DB" || exit 1
@@ -169,29 +169,33 @@ call() {
       /^Time: /{ms=$2} /^[0-9.e+-]+$/{val=$0} {last=$0}
       END{if(err!="")print ms";"err";;"own; else print ms";"last";"val";"own}'
 }
-median() { sort -g | awk '{a[NR]=$1} END{if(NR%2)print a[(NR+1)/2]; else print (a[NR/2]+a[NR/2+1])/2}'; }
+# Mean and, with two values or more, sample standard deviation of the input
+mean() { awk '{s+=$1; q+=$1*$1; n++} END{m=s/n; v=n>1?(q-n*m*m)/(n-1):0
+  printf n>1?"%.3f±%.3f":"%.3f", m, sqrt(v>0?v:0)}'; }
 
 echo "setting;request;run;ms;method;value;own_ms" > "$OUT/choice.csv"
 echo "setting;request;ms;method;value;own_ms" > "$OUT/own.csv"
 echo "setting;request;method;run;ms;outcome" > "$OUT/times.csv"
 psql -d "$DB" -XAtF';' -c "SELECT setting,tok FROM public.tok ORDER BY seq" > "$OUT/tokens.csv"
+# Each round runs every request and every method once, so that a change in the
+# load of the machine affects them alike.  What fails or times out is not rerun.
+declare -A stop
+for ((i=1; i<=REPS; i++)); do
 while IFS=';' read -r s t; do
   for rq in "${REQUESTS[@]}"; do
     IFS='|' read -r label kind args <<< "$rq"
-    for ((i=1; i<=REPS; i++)); do
+    if [ -z "${stop["$s;$label"]:-}" ]; then
       r=$(call "$t" "$kind" "$args" "$TIMEOUT"); echo "$s;$label;$i;$r" >> "$OUT/choice.csv"
-      case "$r" in *timeout*) break;; esac
-    done
-    case "$r" in
-      *timeout*) ;;
-      *)
-        # Separate verbose runs give the time of the chosen method alone, without
-        # the messages counting in the total above
-        for ((i=1; i<=REPS; i++)); do
-          echo "$s;$label;$(call "$t" "$kind" "$args" "$TIMEOUT" 50)" >> "$OUT/own.csv"
-        done;;
-    esac
+      case "$r" in
+        *";timeout;"*|*";error;"*) stop["$s;$label"]=1;;
+        *)
+          # A separate verbose run gives the time of the chosen method alone,
+          # without the messages counting in the total above
+          echo "$s;$label;$(call "$t" "$kind" "$args" "$TIMEOUT" 50)" >> "$OUT/own.csv";;
+      esac
+    fi
     for m in $METHODS; do
+      [ -n "${stop["$s;$label;$m"]:-}" ] && continue
       a=""; n=${m%-eps}
       case "$m:$kind" in
         karp-luby:exact|stopping-rule:exact|monte-carlo:exact|monte-carlo:relative) continue;;
@@ -200,24 +204,24 @@ while IFS=';' read -r s t; do
         d-tree-eps:*) a="$args,kind=$kind";;
         karp-luby:*|stopping-rule:*|monte-carlo:*) a=$args;;
       esac
-      for ((i=1; i<=REPS; i++)); do
-        r=$(call "$t" "$n" "$a" "$NAMED_TIMEOUT"); echo "$s;$label;$m;$i;${r%%;*};$(echo "$r"|cut -d';' -f2)" >> "$OUT/times.csv"
-        case "$r" in *timeout*|*error*) break;; esac
-      done
+      r=$(call "$t" "$n" "$a" "$NAMED_TIMEOUT"); echo "$s;$label;$m;$i;${r%%;*};$(echo "$r"|cut -d';' -f2)" >> "$OUT/times.csv"
+      case "$r" in *";timeout;"*|*";error;"*) stop["$s;$label;$m"]=1;; esac
     done
   done
 done < "$OUT/tokens.csv"
+uptime >> "$OUT/load.txt"
+done
 
 { echo "Choices (method x number of runs)"
   awk -F';' 'NR>1{k=$1" | "$2; c[k" -> "$5]++} END{for(x in c)print x" x"c[x]}' "$OUT/choice.csv" | sort
-  echo; echo "Median times in ms: chooser (total), chosen method alone, then methods by name"
+  echo; echo "Mean times in ms (± standard deviation): chooser (total), chosen method alone, then methods by name"
   while IFS=';' read -r s t; do for l in exact rel0.1 rel0.3 add0.1; do
     grep -q "^$s;$l;" "$OUT/times.csv" || continue
-    printf '%s | %s | chooser %s' "$s" "$l" "$(awk -F';' -v s="$s" -v l="$l" '$1==s&&$2==l{print ($5=="timeout")?"timeout":$4}' "$OUT/choice.csv" | { x=$(cat); case "$x" in *timeout*) echo timeout;; *) echo "$x"|median;; esac; })"
-    printf ' (own %s)' "$(awk -F';' -v s="$s" -v l="$l" '$1==s&&$2==l&&$6!=""{print $6}' "$OUT/own.csv" | { x=$(cat); [ -z "$x" ] && echo - || echo "$x" | median; })"
+    printf '%s | %s | chooser %s' "$s" "$l" "$(awk -F';' -v s="$s" -v l="$l" '$1==s&&$2==l{print ($5=="timeout")?"timeout":$4}' "$OUT/choice.csv" | { x=$(cat); case "$x" in *timeout*) echo timeout;; *) echo "$x"|mean;; esac; })"
+    printf ' (own %s)' "$(awk -F';' -v s="$s" -v l="$l" '$1==s&&$2==l&&$6!=""{print $6}' "$OUT/own.csv" | { x=$(cat); [ -z "$x" ] && echo - || echo "$x" | mean; })"
     for m in $METHODS; do
       x=$(awk -F';' -v s="$s" -v l="$l" -v m="$m" '$1==s&&$2==l&&$3==m{print ($6=="timeout"||$6=="error")?$6:$5}' "$OUT/times.csv"); [ -z "$x" ] && continue
-      case "$x" in *timeout*) x=timeout;; *error*) x=n/a;; *) x=$(echo "$x"|median);; esac
+      case "$x" in *timeout*) x=timeout;; *error*) x=n/a;; *) x=$(echo "$x"|mean);; esac
       printf ' | %s %s' "$m" "$x"
     done; echo
   done; done < "$OUT/tokens.csv"
