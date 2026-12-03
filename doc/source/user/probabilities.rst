@@ -733,12 +733,20 @@ Each method in detail:
     not depend on ``δ``), it honours a ``δ = 0`` (no-failure) approximate
     request, returning a certified interval rather than a point estimate.  It
     works on any Boolean circuit.  Called by name
-    with no third argument it refines to the exact value; given an accuracy
-    target it stops at a certified interval of that width:
+    with no third argument it refines to the exact value.  Given
+    ``epsilon``, it stops once its interval guarantees that accuracy:
+    additive by default, relative with ``kind=relative``.  ``delta`` is
+    accepted, so that the arguments of the other approximate methods can be
+    passed, but has no effect, as the guarantee is certain:
 
     .. code-block:: postgresql
 
         SELECT probability_evaluate(provenance(), 'd-tree') FROM suspects;
+        SELECT probability_evaluate(provenance(), 'd-tree', 'epsilon=0.1')
+        FROM suspects;
+        SELECT probability_evaluate(provenance(), 'd-tree',
+                                    'epsilon=0.1,kind=relative')
+        FROM suspects;
 
 ``'inversion-free'``
     Exact, linear-time computation for the *inversion-free* ``UCQ(OBDD)``

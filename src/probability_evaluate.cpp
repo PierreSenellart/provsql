@@ -1775,15 +1775,30 @@ public:
 
     // Effective tolerance: a relative/additive PATH supplies it via `tol`; an
     // explicit by-name 'd-tree' is exact, unless an epsilon arg is given, which
-    // is read as an additive interval half-width target.
+    // is read as an additive (default) or relative accuracy, following kind.
+    // delta is checked but unused: the interval holds with certainty.
     ToleranceKind kind = tol.kind;
     double eps = tol.epsilon;
-    if(kind == ToleranceKind::Exact) {
+    if(ctx.explicitly_named) {
       MethodArgs a = parse_method_args(ctx.args);
+      reject_unknown_keys(a, {"epsilon", "delta", "kind"}, "d-tree");
+      if(!a.positional.empty())
+        provsql_error("method 'd-tree': unexpected argument '%s'",
+                      a.positional[0].c_str());
+      if(!a.has("epsilon") && (a.has("kind") || a.has("delta")))
+        provsql_error("method 'd-tree': %s requires epsilon",
+                      a.has("kind") ? "kind" : "delta");
       if(a.has("epsilon")) {
-        double dummy_delta = 0.;
-        parse_eps_delta(a, "d-tree", eps, dummy_delta); // validates eps in (0,1]
-        kind = ToleranceKind::Additive;
+        double unused_delta = 0.;
+        parse_eps_delta(a, "d-tree", eps, unused_delta);
+        const std::string k = a.has("kind") ? a.get("kind") : "additive";
+        if(k == "additive")
+          kind = ToleranceKind::Additive;
+        else if(k == "relative")
+          kind = ToleranceKind::Relative;
+        else
+          provsql_error("method 'd-tree': kind must be 'additive' or "
+                        "'relative', not '%s'", k.c_str());
       }
     }
 

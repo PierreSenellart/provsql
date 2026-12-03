@@ -11,6 +11,17 @@ t
 add_within_eps
 t
 (1 row)
+rel_within_eps
+t
+(1 row)
+add_is_default
+t
+(1 row)
+ERROR:  ProvSQL: method 'd-tree': kind must be 'additive' or 'relative', not 'other'
+ERROR:  ProvSQL: method 'd-tree': kind requires epsilon
+ERROR:  ProvSQL: method 'd-tree': delta requires epsilon
+ERROR:  ProvSQL: method 'd-tree': unknown argument key 'samples'
+ERROR:  ProvSQL: method 'd-tree': unexpected argument '0.1'
 cnf_eq_pw|neg_eq_pw|neg_add_within_eps
 t|t|t
 (1 row)

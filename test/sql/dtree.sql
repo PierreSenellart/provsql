@@ -72,6 +72,23 @@ SELECT abs(probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','epsilo
          - probability_evaluate(current_setting('dt.ent')::uuid,'possible-worlds'))
          <= 0.05 AS add_within_eps;
 
+-- Relative (kind=relative), on a DNF and on non-DNF circuits; delta is accepted.
+SELECT bool_and(abs(a - p) <= 0.1 * p) AS rel_within_eps FROM (
+  SELECT probability_evaluate(current_setting(s)::uuid,'d-tree','epsilon=0.1,delta=0.05,kind=relative') AS a,
+         probability_evaluate(current_setting(s)::uuid,'possible-worlds') AS p
+  FROM unnest(ARRAY['dt.ent','dt.cyc','dt.cnf','dt.neg']) s) q;
+
+-- kind=additive is the default; it must give the same value
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','epsilon=0.05,kind=additive')
+     = probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','epsilon=0.05') AS add_is_default;
+
+-- Invalid arguments
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','epsilon=0.1,kind=other');
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','kind=relative');
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','delta=0.1');
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','epsilon=0.1,samples=10');
+SELECT probability_evaluate(current_setting('dt.ent')::uuid,'d-tree','0.1');
+
 -- Non-DNF circuits (a CNF, and a non-monotone one with negation) are now handled
 -- by the general circuit recursion, exactly matching the possible-worlds baseline.
 SELECT abs(probability_evaluate(current_setting('dt.cnf')::uuid,'d-tree')
