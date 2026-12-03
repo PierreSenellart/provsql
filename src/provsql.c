@@ -36431,7 +36431,7 @@ static void restore_insert_source_types(const constants_t *constants,
  * If the source SELECT involves provenance-tracked tables and the target
  * table has a provsql column, rewrites the source SELECT to carry
  * provenance and maps its provsql output to the target's provsql column,
- * replacing the default uuid_generate_v4().
+ * replacing the default gen_random_uuid().
  *
  * If the target has no provsql column, emits a warning instead.
  */
@@ -38097,7 +38097,7 @@ static void provsql_ProcessUtility_apply(Node *parsetree,
   /* Install the provenance_guard trigger via SPI.  Users who later
    * INSERT / UPDATE OF provsql with a non-NULL value will then
    * trigger the standard kind flip to OPAQUE; users who omit the
-   * column on INSERT get a fresh @c uuid_generate_v4 leaf (which
+   * column on INSERT get a fresh @c gen_random_uuid leaf (which
    * already disconnects the row from the inherited lineage, but the
    * guard prevents the more dangerous shared-UUID aliasing path).
    *

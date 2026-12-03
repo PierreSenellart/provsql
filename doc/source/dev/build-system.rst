@@ -69,10 +69,20 @@ The Makefile concatenates them into an intermediate
 .. code-block:: makefile
 
    sql/provsql.sql: sql/provsql.*.sql
-       cat sql/provsql.common.sql > sql/provsql.sql
+       if [ $(PGVER_MAJOR) -lt 13 ]; then \
+           sed -e 's/pg_catalog\.gen_random_uuid()/public.uuid_generate_v4()/g' sql/provsql.common.sql > sql/provsql.sql; \
+       else \
+           cat sql/provsql.common.sql > sql/provsql.sql; \
+       fi
        if [ $(PGVER_MAJOR) -ge 14 ]; then \
            cat sql/provsql.14.sql >> sql/provsql.sql; \
        fi
+
+The sources generate random UUIDs with ``pg_catalog.gen_random_uuid()``,
+which is built in from PostgreSQL 13 on.  On PostgreSQL 11 and 12, the
+``sed`` command replaces it with ``public.uuid_generate_v4()``, from
+``uuid-ossp``.  The upgrade scripts are not processed this way: one that
+redefines a function calling ``gen_random_uuid()`` must handle both cases.
 
 :sqlfile:`provsql.sql` is then copied to
 ``sql/provsql--<version>.sql``.  The two files have identical content,

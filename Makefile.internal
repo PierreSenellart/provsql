@@ -114,8 +114,14 @@ DEPS = $(OBJS:.o=.d)
 -include $(wildcard $(DEPS))
 $(foreach o,$(OBJS),$(if $(wildcard $(o:.o=.d)),,$(eval $(o): $(filter-out src/build_id.h,$(wildcard src/*.h src/semiring/*.h src/distributions/*.h src/*.hpp)))))
 
+# gen_random_uuid() is built in from PostgreSQL 13 on; before that, the
+# install script uses the (slower) generator of uuid-ossp instead.
 sql/provsql.sql: sql/provsql.*.sql
-	cat sql/provsql.common.sql > sql/provsql.sql
+	if [ $(PGVER_MAJOR) -lt 13 ]; then \
+		sed -e 's/pg_catalog\.gen_random_uuid()/public.uuid_generate_v4()/g' sql/provsql.common.sql > sql/provsql.sql; \
+	else \
+		cat sql/provsql.common.sql > sql/provsql.sql; \
+	fi
 	if [ $(PGVER_MAJOR) -ge 14 ]; then \
 		cat sql/provsql.14.sql >> sql/provsql.sql; \
 	fi

@@ -66,7 +66,7 @@ BEGIN
     RETURN tok::uuid;
   END IF;
 
-  new_tok := public.uuid_generate_v4();
+  new_tok := pg_catalog.gen_random_uuid();
   PERFORM create_gate(new_tok, 'update');
   PERFORM set_config('provsql.transaction_token', new_tok::text, true);
 
@@ -149,7 +149,7 @@ BEGIN
   -- column DEFAULT and UNIQUE in favour of provenance_guard + a
   -- plain index.
   EXECUTE format(
-    'ALTER TABLE %s ADD COLUMN provsql UUID DEFAULT public.uuid_generate_v4()',
+    'ALTER TABLE %s ADD COLUMN provsql UUID DEFAULT pg_catalog.gen_random_uuid()',
     _tbl);
   EXECUTE format('ALTER TABLE %s ALTER COLUMN provsql DROP DEFAULT', _tbl);
   EXECUTE format('CREATE INDEX ON %s(provsql)', _tbl);
@@ -188,7 +188,7 @@ BEGIN
   IF enable_trigger = 'f' THEN
     RETURN NULL;
   END IF;
-  delete_token := public.uuid_generate_v4();
+  delete_token := pg_catalog.gen_random_uuid();
 
   PERFORM create_gate(delete_token, 'update');
 
@@ -251,7 +251,7 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  insert_token := public.uuid_generate_v4();
+  insert_token := pg_catalog.gen_random_uuid();
 
   PERFORM create_gate(insert_token, 'update');
 
@@ -307,7 +307,7 @@ BEGIN
   IF enable_trigger = 'f' THEN
     RETURN NULL;
   END IF;
-  update_token := public.uuid_generate_v4();
+  update_token := pg_catalog.gen_random_uuid();
 
   PERFORM create_gate(update_token, 'update');
 
@@ -671,7 +671,7 @@ BEGIN
   FROM pg_stat_activity
   WHERE pid = pg_backend_pid();
 
-  undo_token := public.uuid_generate_v4();
+  undo_token := pg_catalog.gen_random_uuid();
   PERFORM create_gate(undo_token, 'update');
   INSERT INTO update_provenance(provsql, query, query_type, username, ts,
                                 valid_time, xid, tx_token)
@@ -760,7 +760,7 @@ BEGIN
       nchildren := array_append(nchildren, replace_the_circuit(child, c, u));
     END LOOP;
 
-    ntoken := public.uuid_generate_v4();
+    ntoken := pg_catalog.gen_random_uuid();
     ntype := get_gate_type(x);
 
     PERFORM create_gate(ntoken, ntype, nchildren);
@@ -816,7 +816,7 @@ BEGIN
   IF NOT changed THEN
     RETURN x;
   END IF;
-  ntoken := public.uuid_generate_v4();
+  ntoken := pg_catalog.gen_random_uuid();
   PERFORM create_gate(ntoken, ntype, nchildren);
   RETURN ntoken;
 END;
@@ -870,7 +870,7 @@ BEGIN
     RAISE EXCEPTION 'replace_update: % is not recorded in update_provenance', old;
   END IF;
 
-  new_token := public.uuid_generate_v4();
+  new_token := pg_catalog.gen_random_uuid();
   PERFORM create_gate(new_token, 'update');
   PERFORM set_prob(new_token, p);
 

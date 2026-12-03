@@ -285,7 +285,7 @@ BEGIN
       USING HINT = 'Only a leaf carries a probability of its own; a derived '
                    'gate''s is computed from its leaves.';
   END IF;
-  t := public.uuid_generate_v4();
+  t := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(t, 'input');
   PERFORM provsql.set_prob(t, p);
   PERFORM provsql.note_fresh_leaf(t);
@@ -383,12 +383,12 @@ BEGIN
       old_key, n, array_length(probs, 1);
   END IF;
 
-  new_key := public.uuid_generate_v4();
+  new_key := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(new_key, 'input');
 
   FOR r IN SELECT old_token, ord FROM provsql_replace_block_tmp ORDER BY ord LOOP
     i := i + 1;
-    new_tok := public.uuid_generate_v4();
+    new_tok := pg_catalog.gen_random_uuid();
     PERFORM provsql.create_gate(new_tok, 'mulinput', ARRAY[new_key], r.ord, n, NULL);
     IF probs IS NOT NULL THEN
       PERFORM provsql.set_prob(new_tok, probs[i]);
@@ -914,7 +914,7 @@ DECLARE
   new_token UUID;
   r RECORD;
 BEGIN
-  delete_token := public.uuid_generate_v4();
+  delete_token := pg_catalog.gen_random_uuid();
 
   PERFORM create_gate(delete_token, 'input');
 
@@ -1095,7 +1095,7 @@ CREATE OR REPLACE FUNCTION get_ancestors(relid OID)
  *
  * Two jobs:
  *
- *  1. Fill @c NEW.provsql with a fresh @c uuid_generate_v4 leaf when
+ *  1. Fill @c NEW.provsql with a fresh @c gen_random_uuid leaf when
  *     the user did not supply one (a column DEFAULT would not do here:
  *     it fires before the trigger sees the row, so we could not tell
  *     "user omitted the column" from "user supplied a value").
@@ -1125,7 +1125,7 @@ BEGIN
       -- carry a supplied provsql and take the ELSE branch, so they are
       -- correctly skipped: the validity stays keyed to the original input,
       -- which is exactly the child a later monus/update gate wraps.
-      NEW.provsql := public.uuid_generate_v4();
+      NEW.provsql := pg_catalog.gen_random_uuid();
       FOR _m IN SELECT mapping, attribute
                   FROM provsql.provenance_mapping_registry
                  WHERE source = TG_RELID AND maintained
@@ -1170,7 +1170,7 @@ $$ LANGUAGE plpgsql SET search_path=provsql,pg_temp,public
  *
  * Adds a <tt>provsql</tt> UUID column to the table, an index for
  * fast UUID-keyed lookups, and a BEFORE INSERT/UPDATE row trigger
- * (@c provenance_guard) that mints a fresh @c uuid_generate_v4
+ * (@c provenance_guard) that mints a fresh @c gen_random_uuid
  * leaf when the user omits the column on INSERT, or flips the
  * table's metadata to @c OPAQUE when the user supplies their own
  * value.  Input gates for existing rows are created lazily when
@@ -1199,7 +1199,7 @@ BEGIN
   -- legitimate cross-table UUID copy that just flips the table to
   -- OPAQUE.  We keep a plain index for fast UUID-keyed lookups.
   EXECUTE format(
-    'ALTER TABLE %s ADD COLUMN provsql UUID DEFAULT public.uuid_generate_v4()',
+    'ALTER TABLE %s ADD COLUMN provsql UUID DEFAULT pg_catalog.gen_random_uuid()',
     _tbl);
   EXECUTE format('ALTER TABLE %s ALTER COLUMN provsql DROP DEFAULT', _tbl);
   EXECUTE format('CREATE INDEX ON %s(provsql)', _tbl);
@@ -1317,12 +1317,12 @@ BEGIN
   -- final name).  The DEFAULT is kept here only so the second pass
   -- below can read provsql_temp from the user-visible rows
   -- without a separate UPDATE.
-  EXECUTE format('ALTER TABLE %s ADD COLUMN provsql_temp UUID DEFAULT public.uuid_generate_v4()', _tbl);
+  EXECUTE format('ALTER TABLE %s ADD COLUMN provsql_temp UUID DEFAULT pg_catalog.gen_random_uuid()', _tbl);
 
   -- Build a per-group mapping (key columns + a fresh key_token + the
   -- group size) once, then use it for both the create_gate(key_token,
   -- 'input') first pass and the per-row mulinput second pass.  Going
-  -- through a temp table avoids re-running uuid_generate_v4() (which
+  -- through a temp table avoids re-running gen_random_uuid() (which
   -- would produce different UUIDs the second time).  USING (%1$s) on
   -- the second pass handles the multi-column case uniformly.
   -- ON COMMIT DROP plus the explicit DROP TABLE at the end of this
@@ -1331,7 +1331,7 @@ BEGIN
   IF key_att = '' THEN
     EXECUTE format(
       'CREATE TEMP TABLE provsql_repair_key_tmp ON COMMIT DROP AS
-         SELECT public.uuid_generate_v4() AS provsql_key_token,
+         SELECT pg_catalog.gen_random_uuid() AS provsql_key_token,
                 COUNT(*) AS provsql_group_size
            FROM %s', _tbl);
     rows_query := format(
@@ -1344,7 +1344,7 @@ BEGIN
     EXECUTE format(
       'CREATE TEMP TABLE provsql_repair_key_tmp ON COMMIT DROP AS
          SELECT %1$s,
-                public.uuid_generate_v4() AS provsql_key_token,
+                pg_catalog.gen_random_uuid() AS provsql_key_token,
                 COUNT(*) AS provsql_group_size
            FROM %2$s
        GROUP BY %1$s', key_att, _tbl);
@@ -1816,7 +1816,7 @@ CREATE OR REPLACE FUNCTION eval_recursive_system(
   RETURNS void AS
 $$
 DECLARE
-  seed      uuid := public.uuid_generate_v4();
+  seed      uuid := pg_catalog.gen_random_uuid();
   active    text := current_setting('provsql.active');
   joincond  text;
   ncols     text;
@@ -4475,7 +4475,7 @@ BEGIN
     END IF;
     s2 := p2_lit::text;
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', wires, NULL, NULL,
                               family || ':' || s1 || ',' || s2);
   RETURN provsql.random_variable_make(token);
@@ -4491,7 +4491,7 @@ $$
 DECLARE
   token uuid;
 BEGIN
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', ARRAY[p_tok], NULL, NULL, family || ':$0');
   RETURN provsql.random_variable_make(token);
 END
@@ -4640,7 +4640,7 @@ CREATE OR REPLACE FUNCTION inverse_gaussian(mu random_variable, lambda random_va
  *   <tt>as_random(x)</tt>.
  *
  * @warning The <tt>VOLATILE</tt> marking is load-bearing and must
- * not be weakened.  Each call mints a fresh <tt>uuid_generate_v4</tt>
+ * not be weakened.  Each call mints a fresh <tt>gen_random_uuid</tt>
  * token because two calls to <tt>normal(0, 1)</tt> are *independent*
  * random variables; if PostgreSQL were allowed to fold the function
  * (which it would under <tt>STABLE</tt> / <tt>IMMUTABLE</tt>), two
@@ -4665,7 +4665,7 @@ BEGIN
   IF sigma = 0 THEN
     RETURN provsql.as_random(mu);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'normal:' || mu || ',' || sigma);
   RETURN provsql.random_variable_make(token);
 END
@@ -4705,7 +4705,7 @@ BEGIN
   IF s = 0 THEN
     RETURN provsql.as_random(mu);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'logistic:' || mu || ',' || s);
   RETURN provsql.random_variable_make(token);
 END
@@ -4741,7 +4741,7 @@ BEGIN
   IF a = b THEN
     RETURN provsql.as_random(a);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'uniform:' || a || ',' || b);
   RETURN provsql.random_variable_make(token);
 END
@@ -4772,7 +4772,7 @@ BEGIN
   IF lambda <= 0 THEN
     RAISE EXCEPTION 'provsql.exponential: lambda must be strictly positive (got %)', lambda;
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'exponential:' || lambda);
   RETURN provsql.random_variable_make(token);
 END
@@ -4819,7 +4819,7 @@ BEGIN
   IF k = 1 THEN
     RETURN provsql.exponential(lambda);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'erlang:' || k || ',' || lambda);
   RETURN provsql.random_variable_make(token);
 END
@@ -4867,7 +4867,7 @@ BEGIN
   IF k = floor(k) AND k <= 2147483647 THEN
     RETURN provsql.erlang(k::integer, lambda);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'gamma:' || k || ',' || lambda);
   RETURN provsql.random_variable_make(token);
 END
@@ -4935,7 +4935,7 @@ BEGIN
   IF sigma = 0 THEN
     RETURN provsql.as_random(exp(mu));
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'lognormal:' || mu || ',' || sigma);
   RETURN provsql.random_variable_make(token);
 END
@@ -4975,7 +4975,7 @@ BEGIN
   IF k = 1 THEN
     RETURN provsql.exponential(1 / lambda);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'weibull:' || k || ',' || lambda);
   RETURN provsql.random_variable_make(token);
 END
@@ -5011,7 +5011,7 @@ BEGIN
   IF xm <= 0 OR alpha <= 0 THEN
     RAISE EXCEPTION 'provsql.pareto: parameters must be strictly positive (got xm=%, alpha=%)', xm, alpha;
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'pareto:' || xm || ',' || alpha);
   RETURN provsql.random_variable_make(token);
 END
@@ -5048,7 +5048,7 @@ BEGIN
   IF alpha <= 0 OR beta <= 0 THEN
     RAISE EXCEPTION 'provsql.inverse_gamma: parameters must be strictly positive (got alpha=%, beta=%)', alpha, beta;
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'inverse_gamma:' || alpha || ',' || beta);
   RETURN provsql.random_variable_make(token);
 END
@@ -5085,7 +5085,7 @@ BEGIN
   IF mu <= 0 OR lambda <= 0 THEN
     RAISE EXCEPTION 'provsql.inverse_gaussian: parameters must be strictly positive (got mu=%, lambda=%)', mu, lambda;
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'inverse_gaussian:' || mu || ',' || lambda);
   RETURN provsql.random_variable_make(token);
 END
@@ -5259,7 +5259,7 @@ BEGIN
   IF alpha = 1 AND beta = 1 THEN
     RETURN provsql.uniform(0, 1);
   END IF;
-  token := public.uuid_generate_v4();
+  token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(token, 'rv', NULL, NULL, NULL, 'beta:' || alpha || ',' || beta);
   RETURN provsql.random_variable_make(token);
 END
@@ -5611,7 +5611,7 @@ $$ LANGUAGE plpgsql STRICT IMMUTABLE PARALLEL SAFE;
  * (which is the common case &ndash; "give me a 0.3 / 0.7 weighted GMM,
  * I don't need to share the coin"), this overload creates the
  * underlying @c gate_input on the fly with a fresh
- * @c uuid_generate_v4() token, pins @p p_value via @c set_prob, and
+ * @c gen_random_uuid() token, pins @p p_value via @c set_prob, and
  * threads everything into the uuid-keyed constructor.
  *
  * A probability of exactly 1 or 0 is a constant, not a coin: the
@@ -5647,7 +5647,7 @@ BEGIN
   ELSIF p_value = 0 THEN
     RETURN y;
   END IF;
-  p_token := public.uuid_generate_v4();
+  p_token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(p_token, 'input');
   PERFORM provsql.set_prob(p_token, p_value);
   RETURN provsql.mixture(p_token, x, y);
@@ -5761,7 +5761,7 @@ BEGIN
   -- Mint the block's key anchor.  Probability 1.0 matches the
   -- joint-table convention: the categorical mass lives on the
   -- mulinputs, the key just identifies the block.
-  key_token := public.uuid_generate_v4();
+  key_token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(key_token, 'input');
   PERFORM provsql.set_prob(key_token, 1.0);
 
@@ -5771,7 +5771,7 @@ BEGIN
   FOR i IN 1..n LOOP
     pi_i := probs[i];
     IF pi_i <= 0.0 THEN CONTINUE; END IF;
-    mul_token := public.uuid_generate_v4();
+    mul_token := pg_catalog.gen_random_uuid();
     PERFORM provsql.create_gate(mul_token, 'mulinput', ARRAY[key_token],
                                 i - 1, NULL, outcomes[i]::text);
     PERFORM provsql.set_prob(mul_token, pi_i);
@@ -5779,7 +5779,7 @@ BEGIN
   END LOOP;
 
   mix_wires := ARRAY[key_token] || mul_tokens;
-  mix_token := public.uuid_generate_v4();
+  mix_token := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(mix_token, 'mixture', mix_wires);
   RETURN provsql.random_variable_make(mix_token);
 END
@@ -6795,7 +6795,7 @@ BEGIN
   IF NOT provsql.is_finite_float8(datum) THEN
     RAISE EXCEPTION 'provsql.observe: datum must be finite (got %)', datum;
   END IF;
-  result := public.uuid_generate_v4();
+  result := pg_catalog.gen_random_uuid();
   PERFORM provsql.create_gate(result, 'observe', ARRAY[leaf], NULL, NULL, datum::text);
   RETURN result;
 END

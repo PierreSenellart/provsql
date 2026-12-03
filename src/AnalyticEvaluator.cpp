@@ -222,7 +222,7 @@ double tryAnalyticDecide(const GenericCircuit &gc, gate_t cmp_gate)
    * (Normal-Normal, Exp-Exp, Uniform-Uniform).  The @c X cmp X same-UUID case
    * is handled upstream by RangeCheck's identity shortcut, so by the time we
    * get here distinct UUIDs implies independence (each RV constructor mints a
-   * fresh @c uuid_generate_v4 token). */
+   * fresh @c gen_random_uuid token). */
   {
     auto specX = bareRv(gc, lhs);
     auto specY = bareRv(gc, rhs);
