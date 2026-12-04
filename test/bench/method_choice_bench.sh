@@ -171,7 +171,7 @@ call() {
 }
 # Mean and, with two values or more, sample standard deviation of the input
 mean() { awk '{s+=$1; q+=$1*$1; n++} END{m=s/n; v=n>1?(q-n*m*m)/(n-1):0
-  printf n>1?"%.3f±%.3f":"%.3f", m, sqrt(v>0?v:0)}'; }
+  printf (n>1?"%.3f±%.3f":"%.3f"), m, sqrt(v>0?v:0)}'; }
 
 echo "setting;request;run;ms;method;value;own_ms" > "$OUT/choice.csv"
 echo "setting;request;ms;method;value;own_ms" > "$OUT/own.csv"
