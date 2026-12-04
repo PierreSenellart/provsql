@@ -482,6 +482,101 @@ Currently Supported Methods
        (by-name only): for a probability number it is redundant with
        ``independent``, which always wins.
 
+.. _cost-model:
+
+The Cost Model
+^^^^^^^^^^^^^^
+
+Each method's ``estimatedCost`` is its asymptotic complexity, instantiated
+on features of the circuit and multiplied by a constant (the ``kCost…``
+constants of :cfile:`probability_evaluate.cpp`).  The constants are set by
+hand from timings so that a cost reads as a rough number of milliseconds:
+they serve order-of-magnitude comparisons between methods, not
+predictions.  The features are *S*, the number of gates; *N*, the number
+of inputs; *m*, the number of clauses when the circuit is a monotone DNF;
+and *w*, a degeneracy lower bound on its treewidth.  For an approximate
+request with tolerance (ε, δ), *C* = ln(2/δ)/ε².
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 40 30
+
+   * - Method
+     - Estimated cost (ms)
+     - Considered for
+   * - ``independent``, ``sq-rewrite``, ``bounded-jw``, ``reachability``,
+       ``mobius``
+     - 5·10⁻⁵ · *S*
+     - read-once circuits, or the circuit the route built
+   * - ``inversion-free``
+     - 5·10⁻⁵ · (*S* + *N* log₂ *N*)
+     - roots with an inversion-free certificate
+   * - ``possible-worlds``
+     - 3·10⁻⁶ · *S* · 2\ :sup:`N`
+     - at most 30 inputs
+   * - ``sieve``
+     - 10⁻⁵ · *S* · 2\ :sup:`m`
+     - monotone DNFs of at most 24 clauses
+   * - ``tree-decomposition``
+     - 7·10⁻⁴ · *S* · 2\ :sup:`w`
+     - any circuit
+   * - ``compilation``
+     - max(40, 2·10⁻³ · *S*\ :sup:`1.5`)
+     - any circuit
+   * - ``d-tree``, exact
+     - 3·10⁻⁴ · *S* · *m*
+     - monotone DNFs only
+   * - ``d-tree``, approximate
+     - 4·10⁻⁴ · *S* / ε, plus 10⁻⁵ · *S* · *N* on a circuit that is not a
+       monotone DNF
+     - any circuit
+   * - ``monte-carlo``
+     - 10⁻⁵ · *S* · *C*
+     - additive requests
+   * - ``stopping-rule``
+     - 10⁻³ · *S* · *C*
+     - relative or additive requests
+   * - ``karp-luby``
+     - 3·10⁻⁶ · *S* · *m* · *C*
+     - monotone DNFs, relative or additive requests
+
+The features themselves have a cost: 2·10⁻⁶ · *S* for the DNF shape (which
+gives *m*), and 3·10⁻⁴ · *S* for the treewidth proxy *w*.
+
+The constants of the samplers are deliberately pessimistic.  Their running
+time depends on the probability *p* being computed (the stopping rule draws
+about 1/*p* samples, and Karp–Luby varies by an order of magnitude with *p*
+on the same DNF), which no static feature predicts; a single constant can
+then only be an upper bound, so that the chooser never picks a sampler on
+an under-estimate.
+
+**Selection.**  The chooser is a lazy uniform-cost search.  At each step,
+among the methods admissible for the requested guarantee and applicable to
+the circuit, it runs the cheapest one whose features are known, unless
+acquiring a missing feature costs less, in which case it acquires that
+feature first.  A feature costing more than the cheapest ready method is
+thus never computed: a read-once circuit is evaluated by ``independent``
+without computing the treewidth proxy.  A method that fails is dropped,
+and the next cheapest runs.
+
+**Budgets.**  A pick runs under a budget, the estimated cost of the
+next-cheapest ready method:
+
+- ``d-tree`` converts the budget into a number of subproblems, with a
+  wall-clock limit of 10 times the budget (at least 50 ms);
+- ``tree-decomposition`` compares the budget with its cost once the width
+  of the decomposition it builds is known;
+- an external compiler is stopped after 10 times the budget (at least
+  400 ms), since it cannot itself tell that it overruns.
+
+A method that exceeds its budget is not dropped: it is priced again at a
+higher cost (twice the budget for ``d-tree``, the cost now known for
+``tree-decomposition``, the time limit for ``compilation``), and stays in
+the running.  By design, this keeps the work wasted on overruns within a
+constant factor of what the request finally spends; the bound follows from
+the model and is not measured.  The work of an abandoned attempt is mostly
+discarded.  A method named explicitly runs without a budget.
+
 .. _route-reporting:
 
 Reporting the planner-time routes
