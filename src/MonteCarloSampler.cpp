@@ -184,6 +184,16 @@ private:
   bool fixUnknownHolds(gate_t sys, std::size_t i);
   /// Whether every gate of @p conj is true in this world.
   bool conjunctionHolds(const std::vector<gate_t> &conj);
+
+  /// The multivalued blocks of the circuit: the alternatives
+  /// (@c gate_mulinput) of each key.  Read at the first alternative met,
+  /// kept across iterations.
+  std::unordered_map<gate_t, std::vector<gate_t> > blocks_;
+  bool blocks_read_ = false;
+  /// Draw the block of alternative @p g in this world: at most one of its
+  /// alternatives is true, none with the probability they leave.  Memoises
+  /// the truth value of them all.
+  void drawBlock(gate_t g);
   std::unordered_map<gate_t, FixState> fix_state_;
 };
 
@@ -193,6 +203,32 @@ bool Sampler::conjunctionHolds(const std::vector<gate_t> &conj)
     if(!evalBool(g))
       return false;
   return true;
+}
+
+void Sampler::drawBlock(gate_t g)
+{
+  if(!blocks_read_) {
+    for(std::size_t i = 0; i < gc_.getNbGates(); ++i) {
+      const gate_t m{static_cast<std::underlying_type<gate_t>::type>(i)};
+      if(gc_.getGateType(m) == gate_mulinput && !gc_.getWires(m).empty())
+        blocks_[gc_.getWires(m)[0]].push_back(m);
+    }
+    blocks_read_ = true;
+  }
+
+  if(gc_.getWires(g).empty())
+    throw CircuitException("gate_mulinput must have a key");
+
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const double r = u(rng_);
+  double cum = 0.;
+  bool drawn = false;
+  for(const gate_t m : blocks_.at(gc_.getWires(g)[0])) {
+    cum += gc_.getProb(m);
+    const bool chosen = !drawn && r < cum;
+    setBoolMemo(m, chosen);
+    drawn = drawn || chosen;
+  }
 }
 
 bool Sampler::fixUnknownHolds(gate_t sys, std::size_t target)
@@ -304,9 +340,8 @@ bool Sampler::evalBool(gate_t g)
       break;
     }
     case gate_mulinput:
-      throw CircuitException(
-              "Monte Carlo over circuits containing gate_mulinput "
-              "is not yet supported on the RV path");
+      drawBlock(g);
+      return *boolMemo(g);
     case gate_delta:
       // δ-semiring operator: identity on the Boolean semiring, so the
       // sampled truth value is just the wrapped child's.  Showed up
@@ -773,6 +808,15 @@ std::optional<double> Sampler::evalScalar(gate_t g)
       //    Boolean consumer of the mulinputs (independentEvaluation,
       //    OR/AND parents) sees a consistent sampled outcome.
       if(gc_.isCategoricalMixture(g)) {
+        // The block may have been drawn already, by a Boolean consumer of one
+        // of the mulinputs (drawBlock).
+        if(boolMemo(wires[1]) != nullptr) {
+          std::size_t drawn = wires.size() - 1;
+          for(std::size_t i = 1; i < wires.size(); ++i)
+            if(evalBool(wires[i])) { drawn = i; break; }
+          result = parseDoubleStrict(gc_.getExtra(wires[drawn]));
+          break;
+        }
         std::uniform_real_distribution<double> u(0.0, 1.0);
         const double r = u(rng_);
         double cum = 0.0;
@@ -1372,8 +1416,8 @@ bool circuitHasObserve(const GenericCircuit &gc, gate_t root)
 
 bool circuitHasFixpoint(const GenericCircuit &gc, gate_t root)
 {
-  /* A multivalued input (a block of repair_key) is not sampled here: such a
-   * circuit keeps the Boolean expansion, which rewrites the blocks. */
+  /* A circuit with a multivalued input (a block of repair_key) keeps the
+   * Boolean expansion. */
   bool fixpoint = false;
   std::unordered_set<gate_t> seen;
   std::stack<gate_t> stack;

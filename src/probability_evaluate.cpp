@@ -1668,6 +1668,8 @@ public:
            * std::log(2.0 / tol.delta)
            / (tol.epsilon * tol.epsilon);
   }
+  // Samples the generic circuit, blocks included: no need of the rewrite.
+  bool handlesMultivalued() const override { return true; }
   double evaluate(EvalContext &ctx, const Tolerance &) const override {
     double r = 0.;
     run_stopping_rule(*ctx.gc, ctx.gc_root, parse_method_args(ctx.args), r,

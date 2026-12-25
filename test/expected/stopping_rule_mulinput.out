@@ -1,0 +1,17 @@
+\set ECHO none
+repair_key
+
+(1 row)
+add_provenance
+
+(1 row)
+test|exact|ok
+categorical, alternative first|0.3|t
+categorical, variable first|0.3|t
+join|0.5|t
+no alternative|0.6|t
+one alternative|0.3|t
+or in a block|0.5|t
+two blocks|0.15|t
+with a random variable|0.25|t
+(8 rows)

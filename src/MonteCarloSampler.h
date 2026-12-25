@@ -127,8 +127,8 @@ bool circuitHasRV(const GenericCircuit &gc, gate_t root);
  * Such a circuit is sampled by solving its equation systems in each world,
  * without the Boolean expansion of the BoolExpr translation, whose size is
  * the number of rows of a cycle times the number of its terms.  False where
- * a @c gate_mulinput is reachable too: the sampler does not draw blocks, so
- * such a circuit keeps the Boolean expansion, which rewrites them.
+ * a @c gate_mulinput is reachable too: such a circuit keeps the Boolean
+ * expansion.
  */
 bool circuitHasFixpoint(const GenericCircuit &gc, gate_t root);
 
