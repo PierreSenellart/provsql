@@ -946,7 +946,7 @@ struct EvalContext {
   bool pilot_computed_ = false;
 
   /// The circuit before the multivalued rewrite, if there were blocks to
-  /// rewrite and few enough worlds.
+  /// rewrite.
   std::unique_ptr<BooleanCircuit> native;
   mutable double nb_worlds_ = -1.;
 
@@ -957,11 +957,17 @@ struct EvalContext {
     return nb_worlds_;
   }
 
+  /// The circuit with its multivalued blocks, whether or not they have been
+  /// rewritten in @c c.
+  const BooleanCircuit &nativeCircuit() const {
+    return native ? *native : c;
+  }
+
   void ensureMultivaluedRewritten() {
     if(!multivalued_rewritten) {
-      // possible-worlds enumerates the blocks natively: keep the circuit for
-      // it, where it could still be chosen.
-      if(c.hasMultivaluedGates() && nbWorlds() <= kMaxChosenWorlds)
+      // possible-worlds and d-tree handle the blocks natively: keep the circuit
+      // for them, where they could still be chosen.
+      if(!explicitly_named && c.hasMultivaluedGates())
         native = std::make_unique<BooleanCircuit>(c);
       c.rewriteMultivaluedGates();
       multivalued_rewritten = true;
@@ -974,11 +980,16 @@ struct EvalContext {
   // karp-luby actually runs, inside their evaluate().
   mutable bool dnf_computed_ = false;
   mutable bool dnf_ok_ = false;
+  /// The same, with alternatives of multivalued blocks allowed as leaves.
+  mutable bool dnf_multivalued_ok_ = false;
   mutable std::size_t dnf_num_clauses_ = 0;
 
   void ensureDnfShape() const {
     if(!dnf_computed_) {
-      dnf_ok_ = c.dnfShapeInfo(gate, dnf_num_clauses_);
+      bool multivalued = false;
+      dnf_multivalued_ok_ =
+        nativeCircuit().dnfShapeInfo(gate, dnf_num_clauses_, &multivalued);
+      dnf_ok_ = dnf_multivalued_ok_ && !multivalued;
       dnf_computed_ = true;
     }
   }
@@ -1603,7 +1614,7 @@ public:
     if(ctx.explicitly_named && !ctx.args.empty())
       provsql_warning("Argument '%s' ignored for method possible-worlds",
                       ctx.args.c_str());
-    double r = (ctx.native ? *ctx.native : ctx.c).possibleWorlds(ctx.gate);
+    double r = ctx.nativeCircuit().possibleWorlds(ctx.gate);
     ctx.actual_method = "possible-worlds";
     return r;
   }
@@ -1804,12 +1815,13 @@ public:
     return {Feature::DnfShape};
   }
   bool applicable(const EvalContext &, const Tolerance &) const override {
-    // Applies to any Boolean circuit.  A multivalued (BID) circuit is handled
-    // too: handlesMultivalued() is false, so the dispatcher rewrites the blocks
-    // to independent Booleans before evaluate() and the general recursion never
-    // meets a mulinput (the throw in footprintOf is now only a defensive net).
+    // Applies to any Boolean circuit.
     return true;
   }
+  // A multivalued block is expanded at once, one branch per alternative.  The
+  // rewrite to independent Booleans would hide a DNF behind negations, and
+  // need several expansions to settle a block.
+  bool handlesMultivalued() const override { return true; }
   double estimatedCost(const EvalContext &ctx, const Tolerance &tol) const override {
     const double S = static_cast<double>(ctx.circuit_size);
     // Approximate (DNF or general circuit): the anytime early stop caps the work
@@ -1820,7 +1832,7 @@ public:
     // low-w cycles do not).
     if(tol.kind != ToleranceKind::Exact && tol.epsilon > 0.) {
       // The general (non-DNF) path first computes every gate's footprint.
-      const double footprint = ctx.dnf_ok_ ? 0.
+      const double footprint = ctx.dnf_multivalued_ok_ ? 0.
         : kCostDTreeFootprint * S * static_cast<double>(ctx.n_inputs);
       return std::max(ctx.dtree_cost_floor_,
                       kCostDTreeApprox * S / tol.epsilon + footprint);
@@ -1832,7 +1844,7 @@ public:
     // time of the general recursion on a non-DNF circuit cannot be predicted: an
     // infinite cost makes it the last resort, tried once every other method
     // (possible-worlds / tree-decomposition / compilation) has been ruled out.
-    if(!ctx.dnf_ok_)
+    if(!ctx.dnf_multivalued_ok_)
       return std::numeric_limits<double>::infinity();
     const double m = static_cast<double>(ctx.dnf_num_clauses_ > 0
                                          ? ctx.dnf_num_clauses_ : 1);
@@ -1844,7 +1856,8 @@ public:
     // circuit recursion.  Both are the same Olteanu-Huang-Koch anytime engine.
     std::vector<gate_t> clause_roots;
     std::vector<std::set<gate_t> > supports;
-    const bool is_dnf = ctx.c.dnfShape(ctx.gate, clause_roots, supports);
+    const BooleanCircuit &c = ctx.nativeCircuit();
+    const bool is_dnf = c.dnfShape(ctx.gate, clause_roots, supports, true);
     ctx.actual_method = "d-tree";
 
     // Effective tolerance: a relative/additive PATH supplies it via `tol`; an
@@ -1889,9 +1902,9 @@ public:
       double l0;
       if(is_dnf) {
         double u0;
-        ctx.c.dnfBounds(supports, l0, u0);
+        c.dnfBounds(supports, l0, u0);
       } else {
-        l0 = provsql::dtreeBoundsCircuit(ctx.c, ctx.gate, 1.0).lower;
+        l0 = provsql::dtreeBoundsCircuit(c, ctx.gate, 1.0).lower;
       }
       max_width = 2. * eps * l0;
     } else {
@@ -1928,9 +1941,9 @@ public:
     provsql::DTreeInterval iv;
     try {
       iv = is_dnf
-        ? provsql::dtreeBounds(ctx.c, std::move(supports), max_width, budget_steps,
+        ? provsql::dtreeBounds(c, std::move(supports), max_width, budget_steps,
                                &steps, budget_ms)
-        : provsql::dtreeBoundsCircuit(ctx.c, ctx.gate, max_width, budget_steps,
+        : provsql::dtreeBoundsCircuit(c, ctx.gate, max_width, budget_steps,
                                       &steps, budget_ms);
     } catch(MemoryLimitExceeded &) {
       // More time would not help: drop out.

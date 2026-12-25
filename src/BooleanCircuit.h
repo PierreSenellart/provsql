@@ -342,6 +342,15 @@ void setInfo(gate_t g, unsigned info);
 unsigned getInfo(gate_t g) const;
 
 /**
+ * @brief The random variable that input leaf @p g depends on.
+ * @param g  An @c IN or @c MULIN gate.
+ * @return   The @c MULVAR gate of the block of a @c MULIN, @p g for an @c IN.
+ */
+gate_t getVariable(gate_t g) const {
+  return getGateType(g) == BooleanGate::MULIN ? getWires(g)[0] : g;
+}
+
+/**
  * @brief Compute the probability by exact enumeration of all possible worlds.
  *
  * Only tractable for circuits with a small number of input gates.
@@ -424,11 +433,16 @@ double monteCarlo(gate_t g, unsigned samples) const;
  * @param g         Root gate.
  * @param clauses   Output: the top-level clause roots.
  * @param supports  Output: per-clause set of reachable @c IN leaves.
+ * @param multivalued  Accept @c MULIN leaves too.  The leaves of a support are
+ *                  then still independent of each other, a clause with two
+ *                  alternatives of a block, always false, being left out; those
+ *                  of distinct supports may be exclusive.
  * @return          @c true iff the circuit is DNF-shaped (regime (a)/(b)).
  */
 bool dnfShape(gate_t g,
               std::vector<gate_t> &clauses,
-              std::vector<std::set<gate_t> > &supports) const;
+              std::vector<std::set<gate_t> > &supports,
+              bool multivalued = false) const;
 
 /**
  * @brief Cheap shape test: is the circuit DNF-shaped, and how many clauses?
@@ -441,9 +455,12 @@ bool dnfShape(gate_t g,
  *
  * @param g            Root gate.
  * @param num_clauses  Output: number of top-level clauses.
+ * @param multivalued  If non-null, accept @c MULIN leaves too, and set it to
+ *                     whether there are any.
  * @return             @c true iff DNF-shaped.
  */
-bool dnfShapeInfo(gate_t g, std::size_t &num_clauses) const;
+bool dnfShapeInfo(gate_t g, std::size_t &num_clauses,
+                  bool *multivalued = nullptr) const;
 
 /**
  * @brief Karp-Luby FPRAS estimate of a DNF-shaped circuit's probability
@@ -532,7 +549,8 @@ double sieve(const std::vector<gate_t> &clauses,
  * the clause root gates are not needed.
  *
  * @param clauses  Per-clause input-leaf supports (a monotone DNF as a set of
- *                 clauses, each a set of @c IN leaves).
+ *                 clauses, each a set of @c IN leaves, or @c MULIN ones of
+ *                 distinct blocks).
  * @param lower    [out] Certified lower bound on @c Pr[Φ].
  * @param upper    [out] Certified upper bound on @c Pr[Φ].
  */

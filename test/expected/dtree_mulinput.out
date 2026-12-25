@@ -1,0 +1,31 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+repair_key
+
+(1 row)
+remove_provenance
+
+(1 row)
+id|p|exact|within
+1|0.905633|t|t
+2|0.244444|t|t
+3|0.528762|t|t
+4|0.000000|t|t
+5|0.443597|t|t
+6|0.190406|t|t
+(6 rows)
+repair_key
+
+(1 row)
+add_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+p
+0.500000
+(1 row)
+NOTICE:  p = 0.500000, method = d-tree

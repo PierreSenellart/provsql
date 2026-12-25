@@ -6,6 +6,7 @@
 #include <chrono>
 #include <optional>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -92,6 +93,14 @@ struct DTreeContext {
   std::optional<std::chrono::steady_clock::time_point> deadline;
 };
 
+/// Probability that a block takes none of the alternatives whose probabilities
+/// add up to @p total; 0 within rounding errors.
+double residualProbability(double total)
+{
+  const double rest = 1. - total;
+  return rest > 1e-14 ? rest : 0.;
+}
+
 /** Throw past the step budget, or (checked every 256 steps) past the
  *  wall-clock deadline of @p ctx. */
 template<typename Ctx>
@@ -149,13 +158,14 @@ void removeSubsumed(Clauses &clauses)
 /**
  * @brief Partition a DNF into independent-or components.
  *
- * Two clauses are connected when their supports share an input leaf; the
+ * Two clauses are connected when their supports share a variable (an input
+ * leaf, or a block of which each has an alternative); the
  * connected components are sub-DNFs over disjoint variable sets, so the whole
  * DNF is their independent disjunction.  A single component means the
  * disjunction does not split here.  Union-find over the clause/variable
  * incidence, @c O(m·avg-clause·α).
  */
-std::vector<Clauses> components(const Clauses &clauses)
+std::vector<Clauses> components(const BooleanCircuit &c, const Clauses &clauses)
 {
   const size_t m = clauses.size();
   std::vector<size_t> parent(m);
@@ -168,9 +178,10 @@ std::vector<Clauses> components(const Clauses &clauses)
     }
     return x;
   };
-  std::unordered_map<gate_t, size_t> owner; // first clause seen carrying a leaf
+  std::unordered_map<gate_t, size_t> owner; // first clause carrying a variable
   for(size_t i = 0; i < m; ++i)
-    for(gate_t v : clauses[i]) {
+    for(gate_t leaf : clauses[i]) {
+      const gate_t v = c.getVariable(leaf);
       auto it = owner.find(v);
       if(it == owner.end())
         owner.emplace(v, i);
@@ -188,14 +199,15 @@ std::vector<Clauses> components(const Clauses &clauses)
   return out;
 }
 
-/// The variable appearing in the most clauses (ties broken by smallest gate id
-/// for reproducibility) -- the Shannon-expansion pivot.
-gate_t mostFrequentVar(const Clauses &clauses)
+/// The variable (input leaf or block) appearing in the most clauses (ties broken
+/// by smallest gate id for reproducibility) -- the Shannon-expansion pivot.
+gate_t mostFrequentVar(const BooleanCircuit &c, const Clauses &clauses)
 {
   std::map<gate_t, size_t> freq; // ordered for a deterministic tie-break
-  for(const auto &c : clauses)
-    for(gate_t v : c)
-      ++freq[v];
+  // No clause has two alternatives of the same block.
+  for(const auto &cl : clauses)
+    for(gate_t leaf : cl)
+      ++freq[c.getVariable(leaf)];
   gate_t best{};
   size_t best_count = 0;
   bool found = false;
@@ -248,7 +260,7 @@ DTreeInterval recurse(DTreeContext &ctx, Clauses clauses, double max_width)
   DTreeInterval res;
   // Independent-or: recurse on each component with a 1/k share of the budget
   // (the OR width is at most the sum of component widths) and combine.
-  std::vector<Clauses> comps = components(clauses);
+  std::vector<Clauses> comps = components(ctx.c, clauses);
   if(comps.size() > 1) {
     double prod_lower = 1., prod_upper = 1.;
     const double sub_width = max_width / static_cast<double>(comps.size());
@@ -259,31 +271,45 @@ DTreeInterval recurse(DTreeContext &ctx, Clauses clauses, double max_width)
     }
     res = {1. - prod_lower, 1. - prod_upper};
   } else {
-    // Shannon expansion on the most frequent variable x: Pr = Pr[x]·Pr[Phi|x=1]
-    // + (1-Pr[x])·Pr[Phi|x=0].  For a monotone DNF the cofactors are, on x=1,
-    // every clause with x stripped of x (the literal is satisfied) and every
-    // clause without x unchanged; on x=0, only the clauses not containing x
-    // survive.  The same width budget passes to both branches (the mixture
-    // width is at most the larger branch's).
-    const gate_t x = mostFrequentVar(clauses);
-    const double px = ctx.c.getProb(x);
-    Clauses pos, neg;
-    pos.reserve(clauses.size());
-    neg.reserve(clauses.size());
+    // Shannon expansion on the most frequent variable x, which is an input, true
+    // or false, or a block, taking one of its alternatives or none:
+    // Pr = sum_v Pr[x=v]·Pr[Phi|x=v].  For a monotone DNF, the cofactor on x=v
+    // has every clause with v, stripped of it (the literal is satisfied), and
+    // every clause without x, unchanged; those that need another value of x are
+    // false.  All the values no clause mentions (x false, for an input) leave
+    // the clauses without x only, so they share a branch.  The same width
+    // budget passes to all branches (the mixture width is at most the largest
+    // branch's).
+    const gate_t x = mostFrequentVar(ctx.c, clauses);
+    std::map<gate_t, Clauses> with; // value of x -> clauses that need it, stripped
+    Clauses without;
     for(const auto &cl : clauses) {
-      if(cl.count(x)) {
+      const auto leaf = std::find_if(cl.begin(), cl.end(), [&](gate_t v) {
+        return ctx.c.getVariable(v) == x;
+      });
+      if(leaf == cl.end())
+        without.push_back(cl);
+      else {
         std::set<gate_t> reduced = cl;
-        reduced.erase(x);
-        pos.push_back(std::move(reduced));
-      } else {
-        pos.push_back(cl);
-        neg.push_back(cl);
+        reduced.erase(*leaf);
+        with[*leaf].push_back(std::move(reduced));
       }
     }
-    const DTreeInterval rp = recurse(ctx, std::move(pos), max_width);
-    const DTreeInterval rn = recurse(ctx, std::move(neg), max_width);
-    res = {px * rp.lower + (1. - px) * rn.lower,
-           px * rp.upper + (1. - px) * rn.upper};
+    double total = 0.;
+    res = {0., 0.};
+    const auto branch = [&](double p, Clauses cofactor) {
+      const DTreeInterval r = recurse(ctx, std::move(cofactor), max_width);
+      res.lower += p * r.lower;
+      res.upper += p * r.upper;
+    };
+    for(auto &[value, cofactor] : with) {
+      const double p = ctx.c.getProb(value);
+      total += p;
+      cofactor.insert(cofactor.end(), without.begin(), without.end());
+      branch(p, std::move(cofactor));
+    }
+    if(const double rest = residualProbability(total); rest > 0.)
+      branch(rest, std::move(without));
   }
 
   if(exact)
@@ -308,12 +334,16 @@ DTreeInterval dtreeBounds(const BooleanCircuit &c, Clauses clauses,
 
 // ===========================================================================
 // General-circuit d-tree: the same anytime engine on the BooleanCircuit DAG
-// (AND / OR / NOT / IN), so it drops the monotone-DNF shape restriction.
+// (AND / OR / NOT / IN / MULIN), so it drops the monotone-DNF shape restriction.
 // ===========================================================================
 
 namespace {
 
-using Assignment = std::unordered_map<gate_t, bool>;
+/// Value given to each assigned variable: for an input, itself if it is true; for
+/// a multivalued block, the alternative it takes.  kNoValue stands for false, or
+/// for any alternative the subproblem does not mention.
+using Assignment = std::unordered_map<gate_t, gate_t>;
+constexpr gate_t kNoValue{std::numeric_limits<std::underlying_type<gate_t>::type>::max()};
 
 /// Static cone of genuine variable inputs (probability strictly in (0,1)); the
 /// memo + the recursion state for the general-circuit d-tree.
@@ -332,6 +362,12 @@ struct GenContext {
   unsigned long pass = 0;
   std::vector<std::pair<unsigned long, bool> > truth = {};
   std::vector<std::pair<unsigned long, DTreeInterval> > bound = {};
+  const bool multivalued = c.hasMultivaluedGates();
+
+  /// The variable of leaf @p v: its block if it is a multivalued input.
+  gate_t variableOf(gate_t v) const {
+    return multivalued ? c.getVariable(v) : v;
+  }
 };
 
 /// Forget the truth values and bounds of @p ctx.
@@ -352,10 +388,7 @@ inline unsigned long gid(gate_t g)
 
 /// Variable-input cone of @p g (inputs with probability in (0,1)).  Constant
 /// inputs (probability 0 / 1) carry no variable and are dropped.  A multivalued
-/// (BID) block is rewritten to independent Booleans by the dispatcher before
-/// this method runs (d-tree's handlesMultivalued() is false), so a MULIN gate
-/// should never reach here; the throw is a defensive net rather than the
-/// applicability signal it once was.
+/// input is a leaf like another; BooleanCircuit::getVariable() gives its block.
 /// unordered_map references survive rehash, so holding a child's reference while
 /// inserting the parent is safe.
 const std::set<gate_t> &footprintOf(GenContext &ctx, gate_t g)
@@ -369,7 +402,8 @@ const std::set<gate_t> &footprintOf(GenContext &ctx, gate_t g)
   provsql_poll_interrupt();
   std::set<gate_t> s;
   switch(ctx.c.getGateType(g)) {
-  case BooleanGate::IN: {
+  case BooleanGate::IN:
+  case BooleanGate::MULIN: {
     const double p = ctx.c.getProb(g);
     if(p > 0.0 && p < 1.0)
       s.insert(g);
@@ -383,12 +417,16 @@ const std::set<gate_t> &footprintOf(GenContext &ctx, gate_t g)
       s.insert(cs.begin(), cs.end());
     }
     break;
-  default: // MULIN / MULVAR / UNDETERMINED
-    throw CircuitException(
-      "d-tree: multivalued / undetermined gate not supported on the general "
-      "circuit path");
+  default: // MULVAR / UNDETERMINED
+    throw CircuitException("d-tree: unsupported gate in footprintOf");
   }
   return ctx.footprint.emplace(g, std::move(s)).first->second;
+}
+
+/// Whether the variable of leaf @p v is assigned by @p A.
+bool assigned(const GenContext &ctx, gate_t v, const Assignment &A)
+{
+  return A.find(ctx.variableOf(v)) != A.end();
 }
 
 /// Whether every variable in @p g's cone is assigned by @p A (so @p g has a
@@ -396,7 +434,7 @@ const std::set<gate_t> &footprintOf(GenContext &ctx, gate_t g)
 bool determined(GenContext &ctx, gate_t g, const Assignment &A)
 {
   for(gate_t v : footprintOf(ctx, g))
-    if(A.find(v) == A.end())
+    if(!assigned(ctx, v, A))
       return false;
   return true;
 }
@@ -411,9 +449,10 @@ bool evalDet(GenContext &ctx, gate_t g, const Assignment &A)
   provsql_poll_interrupt();
   bool v;
   switch(ctx.c.getGateType(g)) {
-  case BooleanGate::IN: {
-    auto it = A.find(g);
-    v = it != A.end() ? it->second
+  case BooleanGate::IN:
+  case BooleanGate::MULIN: {
+    auto it = A.find(ctx.variableOf(g));
+    v = it != A.end() ? it->second == g
                       : ctx.c.getProb(g) >= 1.0; // a constant input (prob 0 or 1)
     break;
   }
@@ -443,7 +482,7 @@ bool evalDet(GenContext &ctx, gate_t g, const Assignment &A)
   return v;
 }
 
-/// Partition @p live into groups whose free-variable footprints are pairwise
+/// Partition @p live into groups whose sets of free variables are pairwise
 /// disjoint (independent sub-formulas), preserving a deterministic order.
 std::vector<std::vector<gate_t> > genComponents(
   GenContext &ctx, const std::vector<gate_t> &live, const Assignment &A)
@@ -458,7 +497,8 @@ std::vector<std::vector<gate_t> > genComponents(
   };
   std::unordered_map<gate_t, size_t> owner; // first live index carrying a free var
   for(size_t i = 0; i < m; ++i)
-    for(gate_t v : footprintOf(ctx, live[i])) {
+    for(gate_t leaf : footprintOf(ctx, live[i])) {
+      const gate_t v = ctx.variableOf(leaf);
       if(A.find(v) != A.end())
         continue; // assigned: not a shared free variable
       auto it = owner.find(v);
@@ -477,23 +517,32 @@ std::vector<std::vector<gate_t> > genComponents(
   return out;
 }
 
-/// The free variable shared by the most members of @p live (ties -> smallest
+/// The free variable (input or block) shared by the most members of @p live (ties -> smallest
 /// gate id), the Shannon-expansion pivot.
 gate_t genPivot(GenContext &ctx, const std::vector<gate_t> &live,
                 const Assignment &A)
 {
-  std::map<gate_t, size_t> freq; // ordered for a deterministic tie-break
-  for(gate_t c : live)
-    for(gate_t v : footprintOf(ctx, c))
-      if(A.find(v) == A.end())
-        ++freq[v];
+  // Number of members with the variable, and the last one counted: a member may
+  // have several alternatives of a block.  Ordered for a deterministic tie-break.
+  std::map<gate_t, std::pair<size_t, size_t> > freq;
+  for(size_t i = 0; i < live.size(); ++i)
+    for(gate_t leaf : footprintOf(ctx, live[i])) {
+      const gate_t v = ctx.variableOf(leaf);
+      if(A.find(v) != A.end())
+        continue;
+      auto &[count, last] = freq[v];
+      if(last != i + 1) {
+        ++count;
+        last = i + 1;
+      }
+    }
   gate_t best{};
   size_t best_count = 0;
   bool found = false;
   for(const auto &kv : freq)
-    if(!found || kv.second > best_count) {
+    if(!found || kv.second.first > best_count) {
       best = kv.first;
-      best_count = kv.second;
+      best_count = kv.second.first;
       found = true;
     }
   return best;
@@ -555,9 +604,10 @@ DTreeInterval genBound(GenContext &ctx, gate_t g, const Assignment &A)
   provsql_poll_interrupt();
   DTreeInterval res;
   switch(ctx.c.getGateType(g)) {
-  case BooleanGate::IN: {
-    auto it = A.find(g);
-    double p = it != A.end() ? (it->second ? 1.0 : 0.0) : ctx.c.getProb(g);
+  case BooleanGate::IN:
+  case BooleanGate::MULIN: {
+    auto it = A.find(ctx.variableOf(g));
+    double p = it != A.end() ? (it->second == g ? 1.0 : 0.0) : ctx.c.getProb(g);
     if(p < 0.0) p = 0.0;
     if(p > 1.0) p = 1.0;
     res = {p, p};
@@ -596,10 +646,12 @@ std::string exactKey(GenContext &ctx, char tag, BooleanGate op,
   }
   k += '|';
   for(gate_t v : footunion) { // std::set: ascending, canonical
-    auto it = A.find(v);
+    // By leaf, so that a block's alternatives that the gates do not mention
+    // give the same key.
+    auto it = A.find(ctx.variableOf(v));
     if(it != A.end()) {
       k += std::to_string(gid(v));
-      k += it->second ? '=' : '#';
+      k += it->second == v ? '=' : '#';
     }
   }
   return k;
@@ -631,7 +683,8 @@ DTreeInterval genRefine(GenContext &ctx, gate_t g, Assignment &A, double w)
     DTreeInterval r = genRefine(ctx, ctx.c.getWires(g)[0], A, w);
     return {1.0 - r.upper, 1.0 - r.lower};
   }
-  case BooleanGate::IN: {
+  case BooleanGate::IN:
+  case BooleanGate::MULIN: {
     const double p = ctx.c.getProb(g); // a single free variable
     return {p, p};
   }
@@ -701,15 +754,30 @@ DTreeInterval genRefineGroup(GenContext &ctx, BooleanGate op,
       if(b.upper - b.lower <= w)
         return b; // approximate: do not memoise an early-stopped interval
     }
+    // Shannon expansion on x: a branch for each value the children mention (x
+    // true, or an alternative of block x), and one for all the others.
     const gate_t x = genPivot(ctx, live, A);
-    const double px = ctx.c.getProb(x);
-    A[x] = true;
-    DTreeInterval r1 = genRefineGroup(ctx, op, live, A, w);
-    A[x] = false;
-    DTreeInterval r0 = genRefineGroup(ctx, op, live, A, w);
+    std::set<gate_t> values;
+    for(gate_t c : live)
+      for(gate_t v : footprintOf(ctx, c))
+        if(ctx.variableOf(v) == x)
+          values.insert(v);
+    double total = 0.;
+    res = {0., 0.};
+    const auto branch = [&](double p, gate_t value) {
+      A[x] = value;
+      const DTreeInterval r = genRefineGroup(ctx, op, live, A, w);
+      res.lower += p * r.lower;
+      res.upper += p * r.upper;
+    };
+    for(gate_t v : values) {
+      const double p = ctx.c.getProb(v);
+      total += p;
+      branch(p, v);
+    }
+    if(const double rest = residualProbability(total); rest > 0.)
+      branch(rest, kNoValue);
     A.erase(x);
-    res = {px * r1.lower + (1.0 - px) * r0.lower,
-           px * r1.upper + (1.0 - px) * r0.upper};
   }
 
   if(exact)

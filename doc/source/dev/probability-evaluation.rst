@@ -415,11 +415,12 @@ Currently Supported Methods
        (disjoint input cones) compose exactly, an entangled ``AND`` uses a
        Bonferroni lower / ``min`` upper, an ``OR`` a ``max`` lower / union
        upper, and ``NOT`` the exact flip ``[1-U, 1-L]``.  Exact mode adds
-       component memoisation over the canonical subproblem.  Multivalued
-       (BID) circuits are handled too: ``handlesMultivalued()`` is false,
-       so the dispatcher rewrites the blocks to independent Booleans
-       centrally before ``evaluate()``, and the ``mulinput`` throw in
-       ``footprintOf`` is only a defensive net.  In the
+       component memoisation over the canonical subproblem.  A multivalued
+       (BID) block is a variable like another, whose Shannon expansion has a
+       branch for each alternative the subproblem mentions, and one for all
+       the others together (``handlesMultivalued()`` is true): a DNF over
+       ``mulinput`` gates takes the clause path, where the rewrite to
+       independent Booleans would hide it behind negations.  In the
        default chain it competes for exact only on the monotone-DNF path (and
        where tree-decomposition bails); the general recursion serves the
        approximate / ``delta = 0`` paths and explicit by-name calls.
@@ -526,7 +527,7 @@ request with tolerance (ε, δ), *C* = ln(2/δ)/ε².
      - any circuit
    * - ``d-tree``, exact
      - 3·10⁻⁴ · *S* · *m*
-     - monotone DNFs; on any other circuit, as a last resort, once no other
+     - monotone DNFs, over ``mulinput`` gates too; on any other circuit, as a last resort, once no other
        method is left
    * - ``d-tree``, approximate
      - 4·10⁻⁴ · *S* / ε, plus 10⁻⁵ · *S* · *N* on a circuit that is not a
@@ -1329,9 +1330,12 @@ inputs, and the circuit is ready for any TID-based probability
 method.  The dispatcher in
 :cfunc:`probability_evaluate_internal` calls
 :cfunc:`BooleanCircuit::rewriteMultivaluedGates` lazily: the
-``"independent"`` method handles ``mulinput`` gates natively and
-runs on the raw circuit; every other method falls through to the
-rewrite first.  This is the pivot point referenced in
+methods whose ``handlesMultivalued()`` is true (``"independent"``,
+``"possible-worlds"``, ``"d-tree"``, ``"stopping-rule"``, and those of the
+planner-time routes) handle ``mulinput`` gates natively; every other method
+falls through to the rewrite first.  As it is done in place, the chooser keeps
+a copy of the raw circuit (``EvalContext::nativeCircuit()``) for the methods
+that may be tried after it.  This is the pivot point referenced in
 :ref:`adding-new-probability-method` below.
 
 .. note::

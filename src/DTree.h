@@ -6,7 +6,8 @@
  * Confidence Computation in Probabilistic Databases" (ICDE 2010): the cheap
  * leaf bound @c BooleanCircuit::dnfBounds is refined by two decompositions --
  * independent-or (connected components of the clause graph) and Shannon
- * expansion (on the most frequent variable) -- until the certified interval is
+ * expansion (on the most frequent variable, a multivalued block being one, with
+ * a branch for each of its alternatives) -- until the certified interval is
  * narrow enough, or exactly (interval width 0).
  *
  * The recursion operates purely on the @e clause-support sets of a monotone
@@ -45,7 +46,8 @@ struct DTreeInterval {
  * exact compilation (@c lower == upper).
  *
  * @param c          Circuit owning the input marginals (@c getProb).
- * @param clauses    The DNF as per-clause input-leaf supports (consumed).
+ * @param clauses    The DNF as per-clause input-leaf supports (consumed), none
+ *                   with two alternatives of the same block.
  * @param max_width  Absolute target for @c upper-lower (0 = exact).
  * @param budget     Subproblem (recursion-step) ceiling; 0 = unbounded.  On
  *                   overrun a @c CircuitException is thrown so the caller's
@@ -68,7 +70,7 @@ DTreeInterval dtreeBounds(const BooleanCircuit &c,
  *        refined to a target width (the d-tree generalised off monotone DNF).
  *
  * Same anytime engine as @c dtreeBounds, but recursing on the circuit DAG
- * (@c AND / @c OR / @c NOT / @c IN) instead of a flat monotone-DNF clause set,
+ * (@c AND / @c OR / @c NOT / @c IN / @c MULIN) instead of a flat monotone-DNF clause set,
  * so it applies to negation (@c EXCEPT / @c monus, encoded @c A AND NOT B),
  * nested @c AND / @c OR (e.g. a CNF-shaped circuit), and arbitrary sharing.
  *
@@ -81,9 +83,7 @@ DTreeInterval dtreeBounds(const BooleanCircuit &c,
  * step keeps @c lower <= Pr <= upper (Shannon is an exact mixture; independence
  * is over disjoint input cones, never overclaimed).
  *
- * Throws @c CircuitException on a multivalued (@c MULIN / @c MULVAR) or
- * @c UNDETERMINED gate in the cone of @p root, so the caller falls back to
- * another method on BID circuits.
+ * Throws @c CircuitException on an @c UNDETERMINED gate in the cone of @p root.
  *
  * @param c          Circuit (gate types, wiring, input marginals).
  * @param root       Root gate whose probability interval is computed.

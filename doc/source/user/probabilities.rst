@@ -535,7 +535,8 @@ table summarises where each shines:
        external tool needed.
    * - ``d-tree``
      - exact / certified bounds
-     - High-treewidth circuits where ``tree-decomposition`` bails (for an exact
+     - Queries without negation over :sqlfunc:`repair_key` tables;
+       high-treewidth circuits where ``tree-decomposition`` bails (for an exact
        result on a circuit that is not a DNF, only as a last resort, e.g., when
        no knowledge compiler is installed); and the
        **deterministic** approximate corner -- it returns a certified interval, so

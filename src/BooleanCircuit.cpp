@@ -447,7 +447,8 @@ double BooleanCircuit::monteCarlo(gate_t g, unsigned samples) const
 bool BooleanCircuit::dnfShape(
   gate_t g,
   std::vector<gate_t> &clauses,
-  std::vector<std::set<gate_t> > &supports) const
+  std::vector<std::set<gate_t> > &supports,
+  bool multivalued) const
 {
   clauses.clear();
   supports.clear();
@@ -466,9 +467,11 @@ bool BooleanCircuit::dnfShape(
   for(auto root: clause_roots) {
     // Sweep the AND-only stratum below this clause root, collecting the
     // reachable input leaves.  Any OR (nested disjunction), NOT
-    // (negation), or multivalued input below the root takes the circuit
-    // out of regimes (a)/(b): bail.
+    // (negation), or, unless they are asked for, multivalued input below the
+    // root takes the circuit out of regimes (a)/(b): bail.
     std::set<gate_t> support;
+    std::map<gate_t, gate_t> alternatives; // block -> alternative required
+    bool contradictory = false;
     std::unordered_set<gate_t> seen;
     std::stack<gate_t> st;
     st.push(root);
@@ -481,6 +484,13 @@ bool BooleanCircuit::dnfShape(
       case BooleanGate::IN:
         support.insert(cur);
         break;
+      case BooleanGate::MULIN:
+        if(!multivalued)
+          return false;
+        if(alternatives.emplace(getVariable(cur), cur).first->second != cur)
+          contradictory = true;
+        support.insert(cur);
+        break;
       case BooleanGate::AND:
         for(auto s: getWires(cur))
           st.push(s);
@@ -489,6 +499,9 @@ bool BooleanCircuit::dnfShape(
         return false;
       }
     }
+    // Two alternatives of a block exclude each other: the clause is false.
+    if(contradictory)
+      continue;
     clauses.push_back(root);
     supports.push_back(std::move(support));
   }
@@ -496,8 +509,12 @@ bool BooleanCircuit::dnfShape(
   return true;
 }
 
-bool BooleanCircuit::dnfShapeInfo(gate_t g, std::size_t &num_clauses) const
+bool BooleanCircuit::dnfShapeInfo(gate_t g, std::size_t &num_clauses,
+                                  bool *multivalued) const
 {
+  if(multivalued)
+    *multivalued = false;
+
   // Clause count: children of a top-level OR, else a single clause rooted at g.
   std::vector<gate_t> clause_roots;
   if(getGateType(g)==BooleanGate::OR)
@@ -521,6 +538,11 @@ bool BooleanCircuit::dnfShapeInfo(gate_t g, std::size_t &num_clauses) const
       continue;
     switch(getGateType(cur)) {
     case BooleanGate::IN:
+      break;
+    case BooleanGate::MULIN:
+      if(!multivalued)
+        return false;
+      *multivalued = true;
       break;
     case BooleanGate::AND:
       for(auto s: getWires(cur))
@@ -834,7 +856,8 @@ void BooleanCircuit::dnfBounds(
               return clause_prob[a] > clause_prob[b];
             });
 
-  // For each bucket: the union of its clauses' supports (to test independence in
+  // For each bucket: the union of its clauses' supports, a multivalued input
+  // standing there for its whole block (to test independence in
   // O(|support|) against the whole bucket at once -- disjoint from the union iff
   // independent of every clause already in it) and its running independent-or
   // probability 1 - ∏(1 - P(d)).
@@ -846,7 +869,7 @@ void BooleanCircuit::dnfBounds(
     for(size_t b = 0; b < bucket_support.size(); ++b) {
       bool disjoint = true;
       for(gate_t leaf : sup)
-        if(bucket_support[b].count(leaf)) {
+        if(bucket_support[b].count(getVariable(leaf))) {
           disjoint = false;
           break;
         }
@@ -861,7 +884,8 @@ void BooleanCircuit::dnfBounds(
     }
     bucket_prob[target] =
       1. - (1. - bucket_prob[target]) * (1. - clause_prob[idx]);
-    bucket_support[target].insert(sup.begin(), sup.end());
+    for(gate_t leaf : sup)
+      bucket_support[target].insert(getVariable(leaf));
 
     if(provsql_interrupted)
       throw CircuitException("Interrupted");
