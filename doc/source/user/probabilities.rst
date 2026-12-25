@@ -535,7 +535,9 @@ table summarises where each shines:
        external tool needed.
    * - ``d-tree``
      - exact / certified bounds
-     - High-treewidth circuits where ``tree-decomposition`` bails; and the
+     - High-treewidth circuits where ``tree-decomposition`` bails (for an exact
+       result on a circuit that is not a DNF, only as a last resort, e.g., when
+       no knowledge compiler is installed); and the
        **deterministic** approximate corner -- it returns a certified interval, so
        it serves a ``δ = 0`` request.
    * - ``compilation`` (``d4`` / ``c2d`` / …)
@@ -831,7 +833,12 @@ Default strategy (no second argument)
     compiler named by ``provsql.fallback_compiler`` (default ``'d4'``,
     see :doc:`configuration`) when no in-process method fits. Optimistic
     picks run under a budget and escalate automatically, so a pathological
-    circuit never hangs on the wrong method.
+    circuit does not hang on the wrong method while a better one is
+    available. If compilation is not possible either, for instance because
+    no knowledge compiler is installed, ``d-tree`` is run as a last resort:
+    it needs no external tool, but its running time on a circuit that is
+    not a DNF is unpredictable. Installing a knowledge compiler is
+    recommended for such circuits; ``statement_timeout`` bounds the wait.
 
     The empty default is identical to an explicit ``'exact'`` request on
     an ordinary Boolean circuit, **with one exception**. On a circuit

@@ -1,0 +1,9 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+add_provenance
+
+(1 row)
+NOTICE:  p = 0.001059, method = d-tree
+NOTICE:  sampled: t

@@ -929,6 +929,10 @@ struct EvalContext {
   bool linked_group = false;
   bool fold_component = false;
 
+  /// Whether the caller falls back to sampling when no method applies: the
+  /// methods of last resort (of infinite cost) are then left out.
+  bool sampling_fallback = false;
+
   /// The circuit before the multivalued rewrite, if there were blocks to
   /// rewrite and few enough worlds.
   std::unique_ptr<BooleanCircuit> native;
@@ -1773,11 +1777,10 @@ public:
     // Exact: memoised Shannon compilation, ~S*m.  Pessimistic vs tree-
     // decomposition (tighter constant) on low treewidth, so it is picked for
     // exact only where tree-decomposition bails (treewidth above its cap).  Only
-    // the monotone-DNF fast path competes for exact auto-selection; a non-DNF
-    // exact request leaves the well-understood compilers (tree-decomposition /
-    // d4 / possible-worlds) to choose, with the general recursion reachable
-    // by-name -- generalising the *shape* of the bounds engine without retuning
-    // the exact cost model (a separate item).
+    // the monotone-DNF fast path competes for exact auto-selection.  The running
+    // time of the general recursion on a non-DNF circuit cannot be predicted: an
+    // infinite cost makes it the last resort, tried once every other method
+    // (possible-worlds / tree-decomposition / compilation) has been ruled out.
     if(!ctx.dnf_ok_)
       return std::numeric_limits<double>::infinity();
     const double m = static_cast<double>(ctx.dnf_num_clauses_ > 0
@@ -2050,7 +2053,15 @@ R runPortfolio(EvalContext &ctx, const Tolerance &tol,
       if(!ready || !m->applicable(ctx, tol))
         continue;
       double cost = m->estimatedCost(ctx, tol);
-      if(cost < best_cost) { second_cost = best_cost; best_cost = cost; best = m; }
+      // An infinite cost marks a method of last resort: it is eligible, but
+      // only wins once no method of finite cost is left, and it never bounds
+      // the budget of another one.  Sampling, where the caller can fall back
+      // to it, is preferred.
+      if(ctx.sampling_fallback && !std::isfinite(cost))
+        continue;
+      if(best == nullptr || cost < best_cost) {
+        second_cost = best_cost; best_cost = cost; best = m;
+      }
       else if(cost < second_cost) { second_cost = cost; }
     }
     // Speculative-execution budget: bound the chosen method's work at the cost of
@@ -2202,6 +2213,7 @@ double MethodCatalog::chooseAndRun(EvalContext &ctx, const Tolerance &tol) const
                       part.getNbGates()};
       sub.linked_group = linked;
       sub.fold_component = true;
+      sub.sampling_fallback = ctx.sampling_fallback;
       const double p = runPortfolio<double>(sub, tol, all,
         [&](const ProbabilityMethod *m){ return m->evaluate(sub, tol); },
         keep);
@@ -2421,6 +2433,8 @@ double booleanSubcircuitProbability(GenericCircuit &gc, gate_t root,
                       /*n_inputs=*/c.getNbInputsAfterRewrite(),
                       /*circuit_size=*/c.getNbGates()};
       ctx.outside_cost = outside_cost;
+      ctx.sampling_fallback = tol.kind == ToleranceKind::Exact && mc_fallback
+                              && provsql_rv_mc_samples > 0;
       double result;
       if (is_path) {
         // The empty / "default" / "exact" method runs the cost-ordered
