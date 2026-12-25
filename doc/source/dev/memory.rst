@@ -312,6 +312,13 @@ Base tables auto-seed ``{self}``; CTAS-derived tables inherit the
 transitive union of their sources' ancestor sets via the lineage hook
 (:ref:`tid-bid-propagation`).
 
+Ordinary users cannot write the table.  These functions, which check that
+their caller owns the relation, do so with fixed statements run as the owner
+of the extension (:cfile:`privileges.c`).  A ``SECURITY DEFINER`` function
+must not modify the tables of users instead, for the triggers they define
+would run with its rights: ``provenance_guard`` extends a provenance mapping
+with the rights of the owner of the mapping.
+
 The planner hook reads the table, without SPI, through the backend-local
 caches :cfunc:`provsql_lookup_table_info` and
 :cfunc:`provsql_lookup_ancestry` (:cfile:`provsql_utils.c`), which a

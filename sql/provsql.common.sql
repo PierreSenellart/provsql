@@ -1003,6 +1003,9 @@ CREATE TRIGGER table_info_invalidate
  *                 UPDATE under provsql.update_provenance); the
  *                 safe-query rewriter must bail on these.
  *
+ * As with the other functions that change this metadata, the caller must
+ * own the relation.
+ *
  * @param relid     pg_class OID of the relation.
  * @param kind      One of @c 'tid' / @c 'bid' / @c 'opaque'.
  * @param block_key Block-key column numbers (only meaningful for
@@ -1012,13 +1015,13 @@ CREATE TRIGGER table_info_invalidate
 CREATE OR REPLACE FUNCTION set_table_info(
   relid OID, kind TEXT, block_key INT2[] DEFAULT ARRAY[]::INT2[])
   RETURNS void AS
-  'provsql','set_table_info' LANGUAGE C SECURITY DEFINER;
+  'provsql','set_table_info' LANGUAGE C;
 
 /** @brief Remove a relation's row from @c provsql.table_info.
  *  No-op when missing. */
 CREATE OR REPLACE FUNCTION remove_table_info(relid OID)
   RETURNS void AS
-  'provsql','remove_table_info' LANGUAGE C SECURITY DEFINER;
+  'provsql','remove_table_info' LANGUAGE C;
 
 /**
  * @brief Read per-relation provenance metadata.
@@ -1054,13 +1057,13 @@ CREATE OR REPLACE FUNCTION get_table_info(
 CREATE OR REPLACE FUNCTION set_ancestors(
   relid OID, ancestors OID[] DEFAULT ARRAY[]::OID[])
   RETURNS void AS
-  'provsql','set_ancestors' LANGUAGE C SECURITY DEFINER;
+  'provsql','set_ancestors' LANGUAGE C;
 
 /** @brief Clear the ancestor half of a per-relation record (keeps kind/block_key).
  *  No-op when missing. */
 CREATE OR REPLACE FUNCTION remove_ancestors(relid OID)
   RETURNS void AS
-  'provsql','remove_ancestors' LANGUAGE C SECURITY DEFINER;
+  'provsql','remove_ancestors' LANGUAGE C;
 
 /**
  * @brief Copy per-relation metadata out of the legacy
@@ -1130,9 +1133,10 @@ BEGIN
                   FROM provsql.provenance_mapping_registry
                  WHERE source = TG_RELID AND maintained
       LOOP
-        EXECUTE format(
-          'INSERT INTO %s(value, provenance) SELECT ($1).%I, $2',
-          _m.mapping::regclass, _m.attribute)
+        -- With the rights of the owner of the mapping, not with those of
+        -- this function: the mapping may have triggers.
+        EXECUTE format('SELECT provsql.extend_mapping(%s, ($1).%I, $2)',
+                       _m.mapping, _m.attribute)
           USING NEW, NEW.provsql;
       END LOOP;
     ELSE
@@ -1149,11 +1153,7 @@ BEGIN
         FOR _m IN SELECT mapping, attribute
                     FROM provsql.provenance_mapping_registry WHERE source = TG_RELID
         LOOP
-          EXECUTE format(
-            'INSERT INTO %1$s(value, provenance) '
-            'SELECT value, $2 FROM %1$s WHERE provenance = $1',
-            _m.mapping::regclass)
-            USING OLD.provsql, NEW.provsql;
+          PERFORM provsql.carry_mapping(_m.mapping, OLD.provsql, NEW.provsql);
         END LOOP;
       ELSE
         PERFORM provsql.set_table_info(TG_RELID, 'opaque');
@@ -1215,7 +1215,7 @@ BEGIN
   PERFORM provsql.set_ancestors(_tbl::oid, ARRAY[_tbl::oid]);
   EXECUTE format('ANALYZE %s (provsql)', _tbl);
 END
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql;
 
 /**
  * @brief Remove provenance tracking from a table
@@ -1403,6 +1403,10 @@ $$ LANGUAGE plpgsql;
  * relations that were not tracked.  Both the deletion and the
  * registry cleanup below roll back with the DROP that triggered
  * them.
+ *
+ * Fires for the drops of all the users of the database, of tables ProvSQL
+ * does not track included, hence the SECURITY DEFINER: they cannot write
+ * the registry.
  */
 CREATE OR REPLACE FUNCTION cleanup_table_info()
   RETURNS event_trigger AS
@@ -1420,7 +1424,7 @@ BEGIN
      WHERE source = r.objid OR mapping = r.objid;
   END LOOP;
 END
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp SECURITY DEFINER;
 
 DROP EVENT TRIGGER IF EXISTS provsql_cleanup_table_info;
 -- @c EXECUTE @c PROCEDURE (rather than the PG 11+ @c EXECUTE
@@ -1454,6 +1458,25 @@ ALTER TABLE provsql.provenance_mapping_registry
 CREATE INDEX IF NOT EXISTS provenance_mapping_registry_source_idx
   ON provsql.provenance_mapping_registry(source);
 
+/** @cond INTERNAL */
+/* Record a mapping; the caller must own both tables. */
+CREATE OR REPLACE FUNCTION register_provenance_mapping(
+  mapping oid, source oid, attribute name, maintained boolean)
+  RETURNS void AS
+  'provsql','register_provenance_mapping' LANGUAGE C STRICT;
+
+/* Add rows to a mapping, as its owner.  Called by provenance_guard, whose
+ * rights they require. */
+CREATE OR REPLACE FUNCTION extend_mapping(
+  mapping oid, value anyelement, token uuid)
+  RETURNS void AS
+  'provsql','extend_mapping' LANGUAGE C;
+CREATE OR REPLACE FUNCTION carry_mapping(
+  mapping oid, old_token uuid, new_token uuid)
+  RETURNS void AS
+  'provsql','carry_mapping' LANGUAGE C STRICT;
+/** @endcond */
+
 /**
  * @brief Create a provenance mapping table from an attribute
  *
@@ -1474,6 +1497,9 @@ CREATE INDEX IF NOT EXISTS provenance_mapping_registry_source_idx
  *        snapshot; either way the mapping is recorded in
  *        @c provenance_mapping_registry, so a row whose input gate is
  *        replaced by @c provsql.replace_input keeps its value in it.
+ *        Only the owner of @c oldtbl can have a maintained mapping; for
+ *        another user, who can read the table, the mapping is a mere copy,
+ *        which is not recorded.
  */
 CREATE OR REPLACE FUNCTION create_provenance_mapping(
   newtbl text,
@@ -1520,14 +1546,13 @@ BEGIN
   -- A snapshot mapping is registered too, so that replacing a row's input
   -- gate (provsql.replace_input) carries the row's value over to the new
   -- token: the tuple is the same one, only its token moved.
-  INSERT INTO provsql.provenance_mapping_registry(mapping, source, attribute, maintained)
-    VALUES (
+  IF maintained OR (SELECT pg_has_role(relowner, 'USAGE')
+                      FROM pg_class WHERE oid = oldtbl) THEN
+    PERFORM provsql.register_provenance_mapping(
       (CASE WHEN preserve_case THEN to_regclass(format('%I', newtbl))
             ELSE to_regclass(newtbl) END)::oid,
-      oldtbl::oid, att, maintained)
-    ON CONFLICT (mapping)
-      DO UPDATE SET source = EXCLUDED.source, attribute = EXCLUDED.attribute,
-                    maintained = EXCLUDED.maintained;
+      oldtbl::oid, att::name, maintained);
+  END IF;
 END
 $$ LANGUAGE plpgsql;
 
@@ -12770,6 +12795,8 @@ END;
 $$;
 
 GRANT USAGE ON SCHEMA provsql TO PUBLIC;
+-- What the evaluation of a probability reads
+GRANT SELECT ON tool_overrides, tools TO PUBLIC;
 
 SET search_path TO public;
 

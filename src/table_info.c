@@ -23,7 +23,8 @@
  * and running a full query through the planner from inside the planner
  * hook is both slow and needlessly re-entrant.  Writes, which happen
  * once per @c add_provenance / @c repair_key / guard-trigger fire, use
- * SPI for brevity.
+ * SPI for brevity.  They run as the owner of the extension, for a caller
+ * that owns the relation (see @c privileges.c).
  *
  * The @c provsql_table_info_invalidate row trigger on the table
  * broadcasts a relcache invalidation for each changed relation, which
@@ -46,7 +47,6 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_type.h"
 #include "commands/trigger.h"
-#include "executor/spi.h"
 #include "fmgr.h"
 #include "funcapi.h"
 #include "utils/array.h"
@@ -59,6 +59,7 @@
 
 #include "provsql_utils.h"
 #include "MMappedTableInfo.h"
+#include "privileges.h"
 
 /** @brief Column numbers of @c provsql.table_info. */
 #define PROVSQL_TABLE_INFO_ATT_RELID     1
@@ -193,20 +194,6 @@ bool provsql_fetch_ancestry(Oid relid, uint16 *ancestor_n_out,
   return info.ancestor_n > 0;
 }
 
-/** @brief Run @p sql with @p nargs bound parameters through SPI. */
-static void provsql_table_info_exec(const char *sql, int nargs,
-                                    Oid *argtypes, Datum *values)
-{
-  int rc;
-
-  if(SPI_connect() != SPI_OK_CONNECT)
-    provsql_error("Cannot connect to SPI while updating provsql.table_info");
-  rc = SPI_execute_with_args(sql, nargs, argtypes, values, NULL, false, 0);
-  if(rc != SPI_OK_INSERT && rc != SPI_OK_UPDATE && rc != SPI_OK_DELETE)
-    provsql_error("Cannot update provsql.table_info (SPI code %d)", rc);
-  SPI_finish();
-}
-
 /** @brief Translate a SQL-side kind label into the persisted enum value. */
 static uint8_t parse_table_kind(const char *label)
 {
@@ -254,6 +241,7 @@ Datum set_table_info(PG_FUNCTION_ARGS)
     provsql_error("Invalid NULL value passed to set_table_info");
 
   relid    = PG_GETARG_OID(0);
+  provsql_check_owner(relid, false);
   kind_str = text_to_cstring(PG_GETARG_TEXT_PP(1));
   (void) parse_table_kind(kind_str);   /* validate, raising on a typo */
 
@@ -274,7 +262,7 @@ Datum set_table_info(PG_FUNCTION_ARGS)
   values[2] = block_key ? PointerGetDatum(block_key)
               : PointerGetDatum(construct_empty_array(INT2OID));
 
-  provsql_table_info_exec(
+  provsql_run_as_owner(
     "INSERT INTO provsql.table_info(relid, kind, block_key) "
     "VALUES ($1::regclass, $2, $3) "
     "ON CONFLICT (relid) DO UPDATE "
@@ -294,9 +282,10 @@ Datum remove_table_info(PG_FUNCTION_ARGS)
 
   if(PG_ARGISNULL(0))
     provsql_error("Invalid NULL value passed to remove_table_info");
+  provsql_check_owner(PG_GETARG_OID(0), true);
 
   values[0] = ObjectIdGetDatum(PG_GETARG_OID(0));
-  provsql_table_info_exec(
+  provsql_run_as_owner(
     "DELETE FROM provsql.table_info WHERE relid = $1::regclass",
     1, argtypes, values);
 
@@ -324,6 +313,7 @@ Datum set_ancestors(PG_FUNCTION_ARGS)
     provsql_error("Invalid NULL value passed to set_ancestors");
 
   relid     = PG_GETARG_OID(0);
+  provsql_check_owner(relid, false);
   ancestors = PG_ARGISNULL(1) ? NULL : PG_GETARG_ARRAYTYPE_P(1);
 
   if(ancestors) {
@@ -341,7 +331,7 @@ Datum set_ancestors(PG_FUNCTION_ARGS)
   values[1] = ancestors ? PointerGetDatum(ancestors)
               : PointerGetDatum(construct_empty_array(OIDOID));
 
-  provsql_table_info_exec(
+  provsql_run_as_owner(
     "UPDATE provsql.table_info SET ancestors = $2 WHERE relid = $1::regclass",
     2, argtypes, values);
 
@@ -357,9 +347,10 @@ Datum remove_ancestors(PG_FUNCTION_ARGS)
 
   if(PG_ARGISNULL(0))
     provsql_error("Invalid NULL value passed to remove_ancestors");
+  provsql_check_owner(PG_GETARG_OID(0), true);
 
   values[0] = ObjectIdGetDatum(PG_GETARG_OID(0));
-  provsql_table_info_exec(
+  provsql_run_as_owner(
     "UPDATE provsql.table_info SET ancestors = ARRAY[]::oid[] "
     "WHERE relid = $1::regclass",
     1, argtypes, values);
