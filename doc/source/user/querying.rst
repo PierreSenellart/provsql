@@ -343,6 +343,16 @@ current output tuple:
 The token can be passed to semiring evaluation functions
 (see :doc:`semirings`) or to probability/Shapley functions.
 
+Use ``provenance()`` rather than the ``provsql`` column of a table. The
+column is the token of a row of that one table; ``provenance()`` is the
+provenance of the row of the *result*, whatever the query, and also works
+over views and subqueries, which have no such column. Read the column only
+when you want the token of one table's row in a join of several tracked
+tables, for instance to build a mapping. Call ``provenance()`` in the
+``SELECT`` list or in ``WHERE``: as an argument of a function in the
+``FROM`` clause, it is not the provenance of the row, but
+:sqlfunc:`gate_one`.
+
 A row that no provenance-tracked relation contributes to is present in
 every possible world, and its provenance is the semiring one,
 :sqlfunc:`gate_one`. This holds for the untracked rows of a query over

@@ -626,8 +626,8 @@ the row a fresh input gate with the new probability:
 
 .. code-block:: postgresql
 
-    UPDATE personnel SET provsql = replace_input(provsql, 0.9)
-    WHERE name = 'Juma';
+    SELECT replace_input('personnel', provenance(), 0.9)
+    FROM personnel WHERE name = 'Juma';
 
 Queries from now on see the new value. Rerunning the query of Step 8,
 Nairobi's single-agent probability becomes

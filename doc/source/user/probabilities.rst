@@ -41,8 +41,8 @@ different input gate:
 
 .. code-block:: postgresql
 
-    UPDATE person SET provsql = provsql.replace_input(provsql, 0.3)
-      WHERE id = 3;
+    SELECT replace_input('person', provenance(), 0.3)
+    FROM person WHERE id = 3;
 
 Results already derived keep the old probability; :doc:`persistence`
 covers this and the block form :sqlfunc:`replace_block` for

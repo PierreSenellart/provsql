@@ -69,7 +69,7 @@ Undoing Updates
 ProvSQL provides an :sqlfunc:`undo` function that rolls back the
 provenance effects of a specific logged modification. Every
 provenance-enabled DML statement is recorded in the ``update_provenance``
-table; pass its ``provsql`` token to :sqlfunc:`undo` to reverse its effect:
+table; pass the provenance of its row to :sqlfunc:`undo` to reverse its effect:
 
 .. code-block:: sql
 
@@ -80,7 +80,7 @@ table; pass its ``provsql`` token to :sqlfunc:`undo` to reverse its effect:
     DELETE FROM t WHERE id = 3;
 
     -- Row 3's provenance is now zeroed; undo the DELETE to restore it
-    SELECT undo(provsql)
+    SELECT undo(provenance())
     FROM update_provenance
     WHERE query = 'DELETE FROM t WHERE id = 3;';
 
@@ -101,10 +101,14 @@ single statement or a whole transaction:
     COMMIT;
 
     -- Reverse the whole transaction, both statements at once
-    SELECT undo(provsql)
+    SELECT undo(provenance())
     FROM update_provenance
     WHERE query_type = 'TRANSACTION'
-    ORDER BY ts DESC LIMIT 1;
+    ORDER BY ts DESC LIMIT plain(1);
+
+``update_provenance`` is itself provenance-tracked, hence ``plain()``: an
+ordinary ``LIMIT 1`` would keep every transaction as a candidate (see
+:ref:`plain-sql`).
 
 ``ts`` and the start of ``valid_time`` are the **commit** time. A
 transaction that rolls back leaves no trace, log rows included, whereas

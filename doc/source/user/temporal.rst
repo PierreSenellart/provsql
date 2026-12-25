@@ -39,7 +39,7 @@ modification history:
 
 .. code-block:: postgresql
 
-    SELECT *, get_valid_time(provsql, 'mytable') AS valid_time
+    SELECT *, get_valid_time(provenance(), 'mytable') AS valid_time
     FROM mytable;
 
 You can filter to only currently-valid facts:
@@ -47,7 +47,7 @@ You can filter to only currently-valid facts:
 .. code-block:: postgresql
 
     SELECT * FROM mytable
-    WHERE get_valid_time(provsql, 'mytable') @> CURRENT_TIMESTAMP;
+    WHERE get_valid_time(provenance(), 'mytable') @> CURRENT_TIMESTAMP;
 
 Union of Validity Intervals
 -----------------------------

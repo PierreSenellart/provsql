@@ -123,13 +123,12 @@ tool's output back programmatically:
 
 .. code-block:: postgresql
 
-    SELECT * FROM tseytin_cnf_mapping(
-      '00000000-0000-0000-0000-000000000000');
+    SELECT (tseytin_cnf_mapping(provenance())).*
+    FROM suspects WHERE person = 'Jack';
 
-Feed it a concrete token: a literal UUID, one materialised in a plain
-table, or one read inline from a provenance-tracked table
-(``FROM person p, tseytin_cnf_mapping(p.provsql) m``), whose rows then
-keep the provenance of the row of ``person`` they come from.
+Call it in the ``SELECT`` list, as here, for ``provenance()`` to be that of
+the row. In the ``FROM`` clause, give it a token you already have: a
+literal UUID, or one stored in a plain table.
 
 The ``variable`` column matches the DIMACS numbering, ``gate`` is the
 original-circuit input UUID, and ``probability`` its weight. In ProvSQL

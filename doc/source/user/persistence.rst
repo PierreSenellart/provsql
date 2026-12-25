@@ -30,9 +30,9 @@ What a transaction does to the circuit
 
   .. code-block:: postgresql
 
-      UPDATE s SET provsql = provsql.replace_input(provsql, 0.3) WHERE id = 42;
+      SELECT replace_input('s', provenance(), 0.3) FROM s WHERE id = 42;
 
-  This is an ordinary row update, so it rolls back, replicates and is
+  This updates the row like an ordinary ``UPDATE``, so it rolls back, replicates and is
   dumped like any other. A table materialised earlier keeps the old
   tokens and the old probability. :sqlfunc:`replace_block` does the same
   for a whole :sqlfunc:`repair_key` block, and :sqlfunc:`replace_update`

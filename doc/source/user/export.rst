@@ -131,9 +131,8 @@ returns the row encoded as ``JSONB``:
 
 .. code-block:: postgresql
 
-    SELECT relation, row_data
-    FROM provsql.resolve_input(
-      (SELECT provsql FROM personnel WHERE name = 'John'));
+    SELECT (resolve_input(provenance())).*
+    FROM personnel WHERE name = 'John';
 
 It returns zero rows for non-input gates and for tokens that don't
 match any tracked row, without raising.

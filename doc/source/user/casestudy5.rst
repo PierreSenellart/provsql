@@ -113,7 +113,7 @@ of a provenance-enabled relation; here we construct it by hand:
 
     DROP TABLE IF EXISTS species_mapping;
     CREATE TABLE species_mapping AS
-      SELECT s.name AS value, d.provsql AS provenance
+      SELECT s.name AS value, provenance() AS provenance
       FROM detection d JOIN species s ON s.id = d.species_id;
 
     SELECT remove_provenance('species_mapping');
@@ -215,7 +215,7 @@ the old mapping (whose tokens are about to become stale):
 
     DROP TABLE IF EXISTS species_mapping;
     CREATE TABLE species_mapping AS
-      SELECT s.name AS value, d.provsql AS provenance
+      SELECT s.name AS value, provenance() AS provenance
       FROM detection d JOIN species s ON s.id = d.species_id;
     SELECT remove_provenance('species_mapping');
     CREATE INDEX ON species_mapping(provenance);

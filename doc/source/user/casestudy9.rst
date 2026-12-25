@@ -492,7 +492,7 @@ customer's purposes, and evaluate with :sqlfunc:`sr_consent`:
 
     DROP TABLE IF EXISTS deal_consent;
     CREATE TABLE deal_consent AS
-      SELECT d.provsql AS provenance, c.purposes AS value
+      SELECT provenance() AS provenance, c.purposes AS value
       FROM deal d JOIN consent c USING (customer);
 
     SELECT r.name,
