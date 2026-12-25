@@ -145,7 +145,8 @@ or with `ALTER DATABASE <https://www.postgresql.org/docs/current/sql-alterdataba
 ``provsql.rv_mc_samples`` (default: ``10000``)
     Sample count when :sqlfunc:`expected`, :sqlfunc:`variance`,
     :sqlfunc:`moment`, :sqlfunc:`rv_sample` or :sqlfunc:`rv_histogram`
-    cannot compute a result exactly and falls back to sampling. Set to
+    cannot compute a result exactly and falls back to sampling (reaching
+    :ref:`provsql.max_memory <provsql-max-memory>` is an error instead). Set to
     ``0`` to get an error instead, when only exact answers are
     acceptable. Does not affect ``probability_evaluate(...,
     'monte-carlo', 'n')``, whose sample count is an argument.
@@ -189,7 +190,12 @@ or with `ALTER DATABASE <https://www.postgresql.org/docs/current/sql-alterdataba
     Memory the evaluations of a statement (semiring, probability,
     Shapley values…), external tools included, may add to the backend;
     beyond it, the evaluation stops with a ``program_limit_exceeded``
-    error (SQLSTATE ``54000``, ``provsql-reason: memory-limit``). Loading
+    error (SQLSTATE ``54000``, ``provsql-reason: memory-limit``). When the
+    probability evaluation method is left to ProvSQL to choose, only the
+    method that reached the limit stops: the others that give the
+    requested guarantee are tried first, under the same limit, and the
+    error is raised if none succeeds. An exact result is never replaced
+    with an approximate one for lack of memory. Loading
     the circuit counts too, as does building it in the background worker
     that reads the provenance store, a process of its own, which is
     refused what the statement has not used. The query that builds the

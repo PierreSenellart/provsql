@@ -21,6 +21,9 @@ extern "C" {
 #include <string>
 
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "process_memory.h"
 
@@ -40,6 +43,10 @@ static std::string limit_tag, limit_message, limit_hint;
  *  statement started (the budget is per statement) */
 static size_t baseline_rss = 0;
 static TimestampTz baseline_statement = 0;
+
+/** Whether an evaluation stopped at a resource limit since free memory was
+ *  last returned to the system. */
+static bool trim_due = false;
 
 /** When the memory budget was last checked, in milliseconds of a coarse
  *  monotonic clock, and how long to wait before the next check */
@@ -157,6 +164,14 @@ size_t provsql_memory_used(void)
   if (baseline_rss == 0 ||
       baseline_statement != GetCurrentStatementStartTimestamp())
     return 0;
+#ifdef __GLIBC__
+  /* What an evaluation that stopped at the limit has freed stays resident:
+   * the next one would stop at once. */
+  if (trim_due) {
+    trim_due = false;
+    malloc_trim(0);
+  }
+#endif
   rss = current_rss();
   return rss > baseline_rss ? rss - baseline_rss : 0;
 }
@@ -190,6 +205,19 @@ bool provsql_limit_pending(void)
   return limit_hit;
 }
 
+/** The tag of the limit set by @c provsql.max_memory. */
+static const char memory_limit_tag[] = "memory-limit";
+
+bool provsql_memory_limit_pending(void)
+{
+  return limit_hit && limit_tag == memory_limit_tag;
+}
+
+void provsql_limit_clear(void)
+{
+  limit_hit = false;
+}
+
 size_t provsql_max_result_size(void)
 {
   return MaxAllocSize - VARHDRSZ;
@@ -208,9 +236,12 @@ void provsql_limit_exceeded(const char *tag, const char *message,
                             const char *hint)
 {
   limit_hit = true;
+  trim_due = true;
   limit_tag = tag;
   limit_message = message;
   limit_hint = hint;
+  if (limit_tag == memory_limit_tag)
+    throw MemoryLimitExceeded(message);
   throw CircuitException(message);
 }
 

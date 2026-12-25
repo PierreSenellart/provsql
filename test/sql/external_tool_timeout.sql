@@ -82,6 +82,30 @@ EXCEPTION
     END IF;
 END $$;
 RESET statement_timeout;
+
+-- With the method left to the chooser, only the tool stops: 'd-tree' answers.
+CREATE TABLE extc2 AS SELECT i AS id FROM generate_series(1,18) i;
+SELECT add_provenance('extc2');
+CREATE TABLE extc3 AS SELECT i AS id FROM generate_series(1,18) i;
+SELECT add_provenance('extc3');
+DO $$ BEGIN
+  PERFORM set_prob(provenance(), 0.3) FROM extc2;
+  PERFORM set_prob(provenance(), 0.3) FROM extc3;
+END $$;
+CREATE TABLE extc4 AS
+  SELECT 1 AS one FROM extc2 WHERE id = 1
+EXCEPT
+  SELECT 1 FROM extc2 a JOIN extc3 b ON (b.id*7 + a.id*3) % 5 < 2;
+SET provsql.last_eval_method = '';
+DO $$
+DECLARE r double precision;
+BEGIN
+  SELECT probability_evaluate(provenance()) INTO r FROM extc4;
+  RAISE NOTICE 'p = %, method = %', round(r::numeric, 6),
+    current_setting('provsql.last_eval_method');
+END $$;
+DROP TABLE extc4, extc3, extc2;
+
 RESET provsql.max_memory;
 RESET provsql.tool_search_path;
 SELECT remove_provenance('extc');

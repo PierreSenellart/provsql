@@ -98,9 +98,18 @@ bool provsql_memory_check_due(void);
 void provsql_check_result_size(size_t bytes, const char *message);
 
 /** @brief Whether the evaluation stopped at a resource limit
- *  (@c provsql_limit_exceeded), not yet raised: a @c catch that would
- *  otherwise carry on must let it through. */
+ *  (@c provsql_limit_exceeded), not yet raised.  A @c catch that would
+ *  otherwise carry on must let it through, unless it carries on with another
+ *  method, itself subject to the limit, whose answer is as good as the one
+ *  requested: see @c provsql_limit_clear. */
 bool provsql_limit_pending(void);
+
+/** @brief Whether @c provsql.max_memory is the limit pending. */
+bool provsql_memory_limit_pending(void);
+
+/** @brief Forget the limit pending: a method stopped at it, but another one
+ *  has produced the result. */
+void provsql_limit_clear(void);
 
 /** @brief The size of the largest text value PostgreSQL holds, in bytes. */
 size_t provsql_max_result_size(void);
@@ -139,6 +148,17 @@ public:
   provsql_interrupt_scope &operator=(const provsql_interrupt_scope &) = delete;
 };
 
+
+/**
+ * @brief Thrown by @c provsql_limit_exceeded for @c provsql.max_memory: unlike
+ *        a method that overran its time budget, one that hit this limit would
+ *        hit it again if given more time.
+ */
+class MemoryLimitExceeded : public CircuitException
+{
+public:
+  using CircuitException::CircuitException;
+};
 
 /** @brief Throw where an evaluation is to stop, its query cancelled. */
 inline void provsql_poll_interrupt()

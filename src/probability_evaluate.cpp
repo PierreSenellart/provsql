@@ -1881,6 +1881,9 @@ public:
                                &steps, budget_ms)
         : provsql::dtreeBoundsCircuit(ctx.c, ctx.gate, max_width, budget_steps,
                                       &steps, budget_ms);
+    } catch(MemoryLimitExceeded &) {
+      // More time would not help: drop out.
+      throw;
     } catch(CircuitException &e) {
       // Overran the budget: compete again at twice that, so the work wasted on
       // this method stays within a constant factor of what it finally spends.
@@ -2103,6 +2106,7 @@ R runPortfolio(EvalContext &ctx, const Tolerance &tol,
         if(provsql_verbose >= 50) {
           auto t0 = std::chrono::steady_clock::now();
           R r = run(best);
+          provsql_limit_clear();
           double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0).count();
           provsql_notice("calibrate kind=method which=%s S=%zu N=%zu m=%zu w=%u "
@@ -2111,7 +2115,11 @@ R runPortfolio(EvalContext &ctx, const Tolerance &tol,
                          ctx.tw_proxy_, ctx.tw_max_degree_, best_cost, ms);
           return r;
         }
-        return run(best);
+        R r = run(best);
+        // A method tried earlier may have stopped at a resource limit; this one
+        // answered within it.
+        provsql_limit_clear();
+        return r;
       } catch(MethodRepricedException &e) {
         if(provsql_interrupted)
           throw;
@@ -2459,7 +2467,10 @@ double booleanSubcircuitProbability(GenericCircuit &gc, gate_t root,
       if (tol.kind == ToleranceKind::Exact && !mc_fallback) throw;
     } catch (const CircuitException &) {
       // Portfolio exhausted / Boolean view unbuildable: estimators or raise.
-      if (tol.kind == ToleranceKind::Exact && !mc_fallback) throw;
+      // An exact value that provsql.max_memory did not leave room for is not
+      // replaced with an estimate: raising the limit would give it.
+      if (tol.kind == ToleranceKind::Exact
+          && (!mc_fallback || provsql_memory_limit_pending())) throw;
     }
   }
 
