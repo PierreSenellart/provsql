@@ -374,8 +374,12 @@ bool BooleanCircuit::evaluate(gate_t g, const std::unordered_set<gate_t> &sample
     m = value;
     return value;
   case BooleanGate::MULIN:
+    // True iff the world selects this alternative of its block.
+    value = sampled.find(g)!=sampled.end();
+    m = value;
+    return value;
   case BooleanGate::MULVAR:
-    throw CircuitException("Monte-Carlo sampling not implemented on multivalued inputs");
+    throw CircuitException("Bad gate");
   case BooleanGate::NOT:
     value = !evaluate(*(getWires(g).begin()), sampled, memo);
     memo[static_cast<std::size_t>(g)] = value;
@@ -404,6 +408,9 @@ bool BooleanCircuit::evaluate(gate_t g, const std::unordered_set<gate_t> &sample
 
 double BooleanCircuit::monteCarlo(gate_t g, unsigned samples) const
 {
+  if(!mulinputs.empty())
+    throw CircuitException("Monte-Carlo sampling not implemented on multivalued inputs");
+
   // Seed mt19937_64 from the provsql.monte_carlo_seed GUC: -1 (the
   // default) means non-deterministic via std::random_device, any other
   // value (including 0) is a literal seed so regression tests can pin
@@ -872,6 +879,20 @@ void BooleanCircuit::dnfBounds(
   upper = (U > 1.) ? 1. : U;
 }
 
+/**
+ * @brief Check whether two double values are approximately equal.
+ * @param a  First value.
+ * @param b  Second value.
+ * @return   @c true if @p a and @p b differ by less than 10× machine epsilon.
+ */
+static constexpr bool almost_equals(double a, double b)
+{
+  double diff = a - b;
+  constexpr double epsilon = std::numeric_limits<double>::epsilon() * 10;
+
+  return (diff < epsilon && diff > -epsilon);
+}
+
 double BooleanCircuit::possibleWorlds(gate_t g) const
 {
   /* Enumerate only the inputs reachable from g.  An input the root does
@@ -880,39 +901,64 @@ double BooleanCircuit::possibleWorlds(gate_t g) const
    * the circuit object routinely carries gates the evaluated root no
    * longer reaches (e.g. a categorical mulinput block whose comparison
    * the analytic pre-pass collapsed to a single Bernoulli), which would
-   * otherwise inflate the enumeration exponentially for nothing. */
-  std::set<gate_t> rinputs;
+   * otherwise inflate the enumeration exponentially for nothing.
+   *
+   * Each independent choice is a factor: an input has two outcomes, and a
+   * multivalued block one per reachable alternative, plus one for the
+   * remaining probability mass, if any.  An outcome is the gate it makes
+   * true (or none) and its probability. */
+  struct Outcome { bool some; gate_t gate; double p; };
+  std::vector<std::vector<Outcome> > factors;
   {
+    std::set<gate_t> rinputs;
+    std::map<gate_t, std::set<gate_t> > blocks;
     std::unordered_set<gate_t> seen;
     std::stack<gate_t> stk;
     stk.push(g);
     while(!stk.empty()) {
       gate_t u = stk.top(); stk.pop();
       if(!seen.insert(u).second) continue;
-      if(getGateType(u) == BooleanGate::IN) rinputs.insert(u);
+      if(getGateType(u) == BooleanGate::IN)
+        rinputs.insert(u);
+      else if(getGateType(u) == BooleanGate::MULIN) {
+        blocks[*getWires(u).begin()].insert(u);
+        continue;
+      }
       for(gate_t w: getWires(u)) stk.push(w);
+    }
+    for(gate_t in: rinputs)
+      factors.push_back({{false, in, 1-getProb(in)}, {true, in, getProb(in)}});
+    for(const auto &[var, muls]: blocks) {
+      std::vector<Outcome> f;
+      double sum = 0.;
+      for(gate_t m: muls) {
+        f.push_back({true, m, getProb(m)});
+        sum += getProb(m);
+      }
+      if(!almost_equals(sum, 1.))
+        f.push_back({false, var, 1-sum});
+      factors.push_back(std::move(f));
     }
   }
 
-  if(rinputs.size()>=8*sizeof(unsigned long long))
+  double nb = 1.;
+  for(const auto &f: factors)
+    nb *= static_cast<double>(f.size());
+  if(nb >= std::ldexp(1., 63))
     throw CircuitException("Too many possible worlds to iterate over");
 
-  unsigned long long nb=(1ULL<<rinputs.size());
+  // Odometer over the outcomes of the factors.
+  std::vector<std::size_t> choice(factors.size(), 0);
   double totalp=0.;
 
-  for(unsigned long long i=0; i < nb; ++i) {
+  while(true) {
     std::unordered_set<gate_t> s;
     double p = 1;
-
-    unsigned j=0;
-    for(gate_t in : rinputs) {
-      if(i & (1ULL << j)) {
-        s.insert(in);
-        p*=getProb(in);
-      } else {
-        p*=1-getProb(in);
-      }
-      ++j;
+    for(std::size_t k = 0; k < factors.size(); ++k) {
+      const Outcome &o = factors[k][choice[k]];
+      if(o.some)
+        s.insert(o.gate);
+      p *= o.p;
     }
 
     if(evaluate(g, s))
@@ -920,9 +966,30 @@ double BooleanCircuit::possibleWorlds(gate_t g) const
 
     if(provsql_interrupted)
       throw CircuitException("Interrupted");
+
+    std::size_t k = 0;
+    while(k < factors.size() && ++choice[k] == factors[k].size())
+      choice[k++] = 0;
+    if(k == factors.size())
+      break;
   }
 
   return totalp;
+}
+
+double BooleanCircuit::getNbPossibleWorlds() const
+{
+  std::map<gate_t, std::pair<std::size_t, double> > blocks;
+  for(auto mul: mulinputs) {
+    auto &b = blocks[*getWires(mul).begin()];
+    ++b.first;
+    b.second += getProb(mul);
+  }
+
+  double nb = std::ldexp(1., static_cast<int>(std::min<std::size_t>(inputs.size(), 1000)));
+  for(const auto &[var, b]: blocks)
+    nb *= static_cast<double>(b.first + (almost_equals(b.second, 1.) ? 0 : 1));
+  return nb;
 }
 
 std::string BooleanCircuit::TseytinCNF(gate_t g, bool display_prob, bool mapping) const {
@@ -2012,22 +2079,25 @@ void BooleanCircuit::rewriteMultivaluedGatesRec(
   prefix.pop_back();
 }
 
-/**
- * @brief Check whether two double values are approximately equal.
- * @param a  First value.
- * @param b  Second value.
- * @return   @c true if @p a and @p b differ by less than 10× machine epsilon.
- */
-static constexpr bool almost_equals(double a, double b)
+std::size_t BooleanCircuit::getNbInputsAfterRewrite() const
 {
-  double diff = a - b;
-  constexpr double epsilon = std::numeric_limits<double>::epsilon() * 10;
+  std::map<gate_t, std::pair<std::size_t, double> > blocks;
+  for(auto mul: mulinputs) {
+    auto &b = blocks[*getWires(mul).begin()];
+    ++b.first;
+    b.second += getProb(mul);
+  }
 
-  return (diff < epsilon && diff > -epsilon);
+  std::size_t nb = inputs.size();
+  for(const auto &[var, b]: blocks)
+    nb += b.first - (almost_equals(b.second, 1.) ? 1 : 0);
+  return nb;
 }
 
 void BooleanCircuit::rewriteMultivaluedGates()
 {
+  const std::size_t expected_inputs = getNbInputsAfterRewrite();
+
   std::map<gate_t,std::vector<gate_t> > var2mulinput;
   for(auto mul: mulinputs) {
     var2mulinput[*getWires(mul).begin()].push_back(mul);
@@ -2054,6 +2124,10 @@ void BooleanCircuit::rewriteMultivaluedGates()
     }
     rewriteMultivaluedGatesRec(muls, cumulated_probs, 0, n-1, prefix);
   }
+
+  // The method chooser prices circuits on this prediction.
+  if(inputs.size() != expected_inputs)
+    throw CircuitException("Multivalued rewrite: unexpected number of inputs");
 }
 
 gate_t BooleanCircuit::interpretAsDDInternal(gate_t g, std::set<gate_t> &seen, dDNNF &dd) const {

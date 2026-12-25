@@ -1,0 +1,25 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+repair_key
+
+(1 row)
+test|method|p
+negation|default|0.300000
+negation|possible-worlds|0.300000
+sum < 1|default|0.700000
+sum < 1|possible-worlds|0.700000
+sum = 1|default|0.875000
+sum = 1|possible-worlds|0.875000
+two blocks|d-tree|0.012500
+two blocks|default|0.012500
+two blocks|possible-worlds|0.012500
+two blocks|tree-decomposition|0.012500
+unreachable alternatives|default|0.437500
+unreachable alternatives|possible-worlds|0.437500
+(12 rows)
+test|used
+sum < 1|possible-worlds
+sum = 1|possible-worlds
+(2 rows)

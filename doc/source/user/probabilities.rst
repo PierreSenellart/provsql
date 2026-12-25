@@ -517,8 +517,10 @@ table summarises where each shines:
        ``gate_mobius``-rooted token.
    * - ``possible-worlds``
      - exact
-     - Very few input tuples (a couple of dozen at most): brute force over all
-       ``2^N`` worlds.
+     - Few possible worlds: brute force over all of them. An independent tuple
+       doubles their number; a :sqlfunc:`repair_key` block of ``k``
+       alternatives multiplies it by ``k`` only (``k+1`` if their
+       probabilities do not sum to 1), so that large blocks are not a problem.
    * - ``possible-worlds-aggregates``
      - exact
      - A comparison of aggregate results (a ``HAVING`` clause, the rank of a
@@ -602,8 +604,9 @@ Each method in detail:
 
 ``'possible-worlds'``
     Exact computation by exhaustive enumeration of all possible worlds.
-    Exponential in the number of provenance tokens; practical only for small
-    circuits:
+    Exponential in the number of independent tuples and of
+    :sqlfunc:`repair_key` blocks, but not in the size of these blocks;
+    practical only when there are few of them:
 
     .. code-block:: postgresql
 

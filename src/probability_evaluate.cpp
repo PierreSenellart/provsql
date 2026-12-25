@@ -783,14 +783,15 @@ public:
   using CircuitException::CircuitException;
 };
 
-/// Sanity bound on the reachable-input count for the auto-chosen 2^N
-/// possible-worlds enumeration: above it the method drops out of the portfolio
-/// so it is never *attempted* (its 2^N cost already deprioritises it, but this
+/// Sanity bound on the number of worlds (2 per input, times the number of
+/// outcomes of each multivalued block) for the auto-chosen possible-worlds
+/// enumeration: above it the method drops out of the portfolio
+/// so it is never *attempted* (its cost already deprioritises it, but this
 /// guards against a catastrophic last-resort attempt if every cheaper method
-/// failed).  The by-name call ignores it (possibleWorlds itself refuses 64 or
-/// more reachable inputs).
-/// The actual small-N-vs-compile crossover is a cost comparison, not this bound.
-static const size_t kPossibleWorldsSanityMax = 30;
+/// failed).  The by-name call ignores it (possibleWorlds itself refuses 2^63
+/// worlds or more).
+/// The actual enumerate-vs-compile crossover is a cost comparison, not this bound.
+static const double kMaxChosenWorlds = 1073741824.; // 2^30
 
 /// Largest clause count for which the auto-chosen sieve (2^m inclusion-exclusion)
 /// is admitted (matches BooleanCircuit::sieve's internal cap).  The by-name call
@@ -928,8 +929,24 @@ struct EvalContext {
   bool linked_group = false;
   bool fold_component = false;
 
+  /// The circuit before the multivalued rewrite, if there were blocks to
+  /// rewrite and few enough worlds.
+  std::unique_ptr<BooleanCircuit> native;
+  mutable double nb_worlds_ = -1.;
+
+  /// Number of possible worlds, multivalued blocks being enumerated natively.
+  double nbWorlds() const {
+    if(nb_worlds_ < 0.)
+      nb_worlds_ = c.getNbPossibleWorlds();
+    return nb_worlds_;
+  }
+
   void ensureMultivaluedRewritten() {
     if(!multivalued_rewritten) {
+      // possible-worlds enumerates the blocks natively: keep the circuit for
+      // it, where it could still be chosen.
+      if(c.hasMultivaluedGates() && nbWorlds() <= kMaxChosenWorlds)
+        native = std::make_unique<BooleanCircuit>(c);
       c.rewriteMultivaluedGates();
       multivalued_rewritten = true;
     }
@@ -1532,14 +1549,17 @@ public:
   std::string name() const override { return "possible-worlds"; }
   ToleranceKind guaranteeKind() const override { return ToleranceKind::Exact; }
   bool inDefaultChain() const override { return true; }
-  // O(S * 2^N): enumerate 2^N worlds, evaluate the circuit (O(S)) in each.
+  // O(S * W): enumerate the W worlds, evaluate the circuit (O(S)) in each.
+  // W is 2^N on a circuit of N independent inputs.
   double estimatedCost(const EvalContext &ctx, const Tolerance &) const override {
     return kCostPossibleWorlds * static_cast<double>(ctx.circuit_size)
-           * pow2_clamped(ctx.n_inputs);
+           * ctx.nbWorlds();
   }
   bool applicable(const EvalContext &ctx, const Tolerance &) const override {
-    return ctx.n_inputs > 0 && ctx.n_inputs <= kPossibleWorldsSanityMax;
+    return ctx.n_inputs > 0 && ctx.nbWorlds() <= kMaxChosenWorlds;
   }
+  // Multivalued blocks are enumerated alternative by alternative.
+  bool handlesMultivalued() const override { return true; }
   double evaluate(EvalContext &ctx, const Tolerance &) const override {
     // Only flag ignored args for an EXPLICIT `possible-worlds` request; when the
     // chooser auto-picks it on a relative/additive path, the args carry the path's
@@ -1547,7 +1567,7 @@ public:
     if(ctx.explicitly_named && !ctx.args.empty())
       provsql_warning("Argument '%s' ignored for method possible-worlds",
                       ctx.args.c_str());
-    double r = ctx.c.possibleWorlds(ctx.gate);
+    double r = (ctx.native ? *ctx.native : ctx.c).possibleWorlds(ctx.gate);
     ctx.actual_method = "possible-worlds";
     return r;
   }
@@ -1959,7 +1979,7 @@ dDNNF makeDDAuto(BooleanCircuit &c, gate_t g)
   EvalContext ctx{/*gc=*/nullptr, /*gc_root=*/gate_t{}, /*token=*/pg_uuid_t{},
                   c, g, /*gc_to_bc=*/nullptr, /*inv_free_cert=*/false, no_args,
                   /*explicitly_named=*/false,
-                  /*n_inputs=*/c.getInputs().size(),
+                  /*n_inputs=*/c.getNbInputsAfterRewrite(),
                   /*circuit_size=*/c.getNbGates()};
   return MethodCatalog::instance().chooseAndBuildDD(ctx, Tolerance{});
 }
@@ -2398,7 +2418,7 @@ double booleanSubcircuitProbability(GenericCircuit &gc, gate_t root,
       BooleanCircuit c = getBooleanCircuit(gc, token, gate, gc_to_bc);
       EvalContext ctx{&gc, root, token, c, gate, &gc_to_bc,
                       inv_free_cert, args, /*explicitly_named=*/!is_path,
-                      /*n_inputs=*/c.getInputs().size(),
+                      /*n_inputs=*/c.getNbInputsAfterRewrite(),
                       /*circuit_size=*/c.getNbGates()};
       ctx.outside_cost = outside_cost;
       double result;

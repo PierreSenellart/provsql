@@ -271,6 +271,18 @@ const std::set<gate_t> &getInputs() const {
 }
 
 /**
+ * @brief Number of independent Boolean inputs once multivalued blocks are
+ *        rewritten.
+ *
+ * @c rewriteMultivaluedGates() turns a block of @c n mutually exclusive
+ * alternatives into @c n-1 fresh @c IN gates, plus one when the probabilities
+ * of the block do not sum to 1.  Counting them beforehand lets a cost estimate
+ * made on the raw circuit match the circuit a Boolean-only method will run on.
+ * @return Size of @c getInputs() after the rewrite.
+ */
+std::size_t getNbInputsAfterRewrite() const;
+
+/**
  * @brief Return @c true if the circuit contains any MULIN gates.
  *
  * Multivalued inputs are normally rewritten into AND/OR/NOT/IN gates by
@@ -338,6 +350,15 @@ unsigned getInfo(gate_t g) const;
  * @return   Exact probability.
  */
 double possibleWorlds(gate_t g) const;
+
+/**
+ * @brief Number of worlds @c possibleWorlds() enumerates at most.
+ *
+ * Two per input, times, for each multivalued block, its number of
+ * alternatives (plus one if their probabilities do not sum to 1).
+ * @return The number of worlds, as a floating-point number.
+ */
+double getNbPossibleWorlds() const;
 
 /**
  * @brief Compile the sub-circuit rooted at @p g to a @c dDNNF via an external tool.
