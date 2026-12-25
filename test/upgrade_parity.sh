@@ -4,7 +4,8 @@
 # through CREATE EXTENSION VERSION '1.0.0' + ALTER EXTENSION UPDATE must
 # be catalog-identical to a fresh CREATE EXTENSION -- same functions
 # (signature, return type, body hash, language, volatility, strictness,
-# parallel safety, security, settings, privileges), aggregates,
+# parallel safety, security, settings, privileges, cost and row
+# estimates), aggregates,
 # operators (with commutators), casts (with their context), types, enum
 # values, and relations (with their privileges and row-level security).
 #
@@ -65,6 +66,7 @@ SELECT 'FUNC|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) 
        || p.provolatile::text || p.prosecdef::int || '|' || l.lanname || '|'
        || p.proisstrict::int || p.proparallel::text || '|'
        || coalesce(p.proconfig::text,'-') || '|' || coalesce(p.proacl::text,'-')
+       || '|' || p.procost || '|' || p.prorows
 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'provsql'::regnamespace AND p.prokind <> 'a'
 ORDER BY 1;
 SELECT 'AGG|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'

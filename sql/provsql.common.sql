@@ -174,12 +174,12 @@ CREATE OR REPLACE FUNCTION create_gate(
 CREATE OR REPLACE FUNCTION get_gate_type(
   token UUID)
   RETURNS provenance_gate AS
-  'provsql','get_gate_type' LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  'provsql','get_gate_type' LANGUAGE C COST 100 IMMUTABLE PARALLEL SAFE;
 /** @brief Return the children of a provenance gate */
 CREATE OR REPLACE FUNCTION get_children(
   token UUID)
   RETURNS uuid[] AS
-  'provsql','get_children' LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  'provsql','get_children' LANGUAGE C COST 100 IMMUTABLE PARALLEL SAFE;
 /**
  * @brief Write the probability of an input gate, once
  *
@@ -214,7 +214,7 @@ CREATE OR REPLACE FUNCTION set_prob(
  */
 CREATE OR REPLACE FUNCTION probability_is_set(token UUID)
   RETURNS BOOLEAN AS
-  'provsql','probability_is_set' LANGUAGE C STABLE PARALLEL SAFE;
+  'provsql','probability_is_set' LANGUAGE C COST 100 STABLE PARALLEL SAFE;
 
 /**
  * @brief Declare a just-minted leaf gate a replacement for a tracked row
@@ -410,14 +410,14 @@ $$ LANGUAGE plpgsql;
 CREATE OR REPLACE FUNCTION get_prob(
   token UUID)
   RETURNS DOUBLE PRECISION AS
-  'provsql','get_prob' LANGUAGE C STABLE PARALLEL SAFE;
+  'provsql','get_prob' LANGUAGE C COST 100 STABLE PARALLEL SAFE;
 
 
 /** @brief Get the integer info values associated with a circuit gate */
 CREATE OR REPLACE FUNCTION get_infos(
   token UUID, OUT info1 INT, OUT info2 INT)
   RETURNS record AS
-  'provsql','get_infos' LANGUAGE C STABLE PARALLEL SAFE;
+  'provsql','get_infos' LANGUAGE C COST 100 STABLE PARALLEL SAFE;
 
 /**
  * @brief Wrap @p token in a fresh @c gate_assumed carrying @p assumption
@@ -792,7 +792,7 @@ CREATE OR REPLACE FUNCTION inversion_free_key(root TEXT, sec TEXT, factor INT)
 /** @brief Get the text-encoded extra data associated with a circuit gate */
 CREATE OR REPLACE FUNCTION get_extra(token UUID)
   RETURNS TEXT AS
-  'provsql','get_extra' LANGUAGE C STABLE PARALLEL SAFE RETURNS NULL ON NULL INPUT;
+  'provsql','get_extra' LANGUAGE C COST 100 STABLE PARALLEL SAFE RETURNS NULL ON NULL INPUT;
 
 /**
  * @brief Return the total number of materialized gates in the provenance circuit
@@ -2207,7 +2207,7 @@ CREATE OR REPLACE FUNCTION provenance_evaluate_compiled(
   semiring TEXT,
   element_one anyelement)
 RETURNS anyelement AS
-  'provsql', 'provenance_evaluate_compiled' LANGUAGE C PARALLEL SAFE STABLE;
+  'provsql', 'provenance_evaluate_compiled' LANGUAGE C COST 100 PARALLEL SAFE STABLE;
 
 
 /**
@@ -2373,7 +2373,7 @@ CREATE OR REPLACE FUNCTION provenance_evaluate(
   monus_function regproc = NULL,
   delta_function regproc = NULL)
   RETURNS anyelement AS
-  'provsql','provenance_evaluate' LANGUAGE C STABLE;
+  'provsql','provenance_evaluate' LANGUAGE C COST 100 STABLE;
 
 /** @} */
 
@@ -2744,7 +2744,7 @@ BEGIN
     END;
   END LOOP;
 END
-$$ LANGUAGE plpgsql VOLATILE;
+$$ LANGUAGE plpgsql ROWS 1 VOLATILE;
 
 /** @} */
 
@@ -8425,6 +8425,12 @@ $$ SELECT value $$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
  * usually preferable, and additionally carries a @c (boolean) predicate
  * overload (e.g. @c probability(x @c > @c y)).
  *
+ * This function and the others whose time may explode with the circuit are
+ * declared with COST 1000, so that the planner calls them on as few rows as it
+ * can, and after conditions that only look up a gate or evaluate a semiring
+ * (COST 100).  The real cost is higher: these values are enough to order the
+ * plans, and do not trigger JIT compilation on small queries.
+ *
  * @param token provenance token to evaluate
  * @param method knowledge compilation method (NULL for default)
  * @param arguments additional arguments for the method
@@ -8434,7 +8440,7 @@ CREATE OR REPLACE FUNCTION probability_evaluate(
   method text = NULL,
   arguments text = NULL)
   RETURNS DOUBLE PRECISION AS
-  'provsql','probability_evaluate' LANGUAGE C VOLATILE PARALLEL UNSAFE;
+  'provsql','probability_evaluate' LANGUAGE C COST 1000 VOLATILE PARALLEL UNSAFE;
 
 /**
  * @brief Short alias of @ref probability_evaluate.
@@ -8454,7 +8460,7 @@ CREATE OR REPLACE FUNCTION probability(
   method text = NULL,
   arguments text = NULL)
   RETURNS DOUBLE PRECISION AS
-  'provsql','probability_evaluate' LANGUAGE C VOLATILE PARALLEL UNSAFE;
+  'provsql','probability_evaluate' LANGUAGE C COST 1000 VOLATILE PARALLEL UNSAFE;
 
 /**
  * @brief Probability of a Boolean event over random variables.
@@ -8503,7 +8509,7 @@ CREATE OR REPLACE FUNCTION probability_bounds(
   token UUID,
   OUT lower DOUBLE PRECISION,
   OUT upper DOUBLE PRECISION) AS
-  'provsql','probability_bounds' LANGUAGE C STABLE;
+  'provsql','probability_bounds' LANGUAGE C COST 100 STABLE;
 
 /**
  * @brief Compute the expected value of a probabilistic scalar
@@ -8533,7 +8539,7 @@ CREATE OR REPLACE FUNCTION expected(
   arguments text = NULL)
   RETURNS DOUBLE PRECISION AS $$
   SELECT moment(input, 1, prov, method, arguments);
-$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL UNSAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Internal: shared C entry point for variance / moment / central_moment.
@@ -9211,7 +9217,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
+$$ LANGUAGE plpgsql COST 1000 VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Compute the raw moment E[X^k | prov] of a probabilistic scalar
@@ -9267,7 +9273,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
+$$ LANGUAGE plpgsql COST 1000 VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Internal: rv-side quantile computation.
@@ -9339,7 +9345,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: quantile-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
+$$ LANGUAGE plpgsql COST 1000 VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Internal: rv-side support computation
@@ -9616,7 +9622,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
+$$ LANGUAGE plpgsql COST 1000 VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /** @brief C entry point behind @ref covariance (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_covariance(x uuid, y uuid, prov uuid)
@@ -9650,7 +9656,7 @@ CREATE OR REPLACE FUNCTION covariance(
   x random_variable, y random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_covariance((x)::uuid, (y)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Standard deviation σ(X) = √Var(X) of a random variable.
@@ -9669,7 +9675,7 @@ CREATE OR REPLACE FUNCTION stddev(
   x random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT sqrt(provsql.variance(x, prov));
-$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL UNSAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref correlation (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_correlation(x uuid, y uuid, prov uuid)
@@ -9695,7 +9701,7 @@ CREATE OR REPLACE FUNCTION correlation(
   x random_variable, y random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_correlation((x)::uuid, (y)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref entropy (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_entropy(token uuid, prov uuid)
@@ -9722,7 +9728,7 @@ CREATE OR REPLACE FUNCTION entropy(
   x random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_entropy((x)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref kl (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_kl(p uuid, q uuid)
@@ -9745,7 +9751,7 @@ CREATE OR REPLACE FUNCTION rv_kl(p uuid, q uuid)
 CREATE OR REPLACE FUNCTION kl(p random_variable, q random_variable)
   RETURNS double precision AS $$
   SELECT provsql.rv_kl((p)::uuid, (q)::uuid);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref mutual_information (uuid-level
  *  binding). */
@@ -9769,7 +9775,7 @@ CREATE OR REPLACE FUNCTION mutual_information(
   x random_variable, y random_variable)
   RETURNS double precision AS $$
   SELECT provsql.rv_mutual_information((x)::uuid, (y)::uuid);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
+$$ LANGUAGE sql COST 1000 PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Compute the Shapley value of an input variable
@@ -9790,7 +9796,7 @@ CREATE OR REPLACE FUNCTION shapley(
   arguments text = NULL,
   banzhaf BOOLEAN = 'f')
   RETURNS DOUBLE PRECISION AS
-  'provsql','shapley' LANGUAGE C STABLE;
+  'provsql','shapley' LANGUAGE C COST 1000 STABLE;
 
 /** @brief Compute Shapley values for all input variables at once */
 CREATE OR REPLACE FUNCTION shapley_all_vars(
@@ -9802,7 +9808,7 @@ CREATE OR REPLACE FUNCTION shapley_all_vars(
   OUT value DOUBLE PRECISION)
   RETURNS SETOF record AS
   'provsql', 'shapley_all_vars'
-  LANGUAGE C STABLE;
+  LANGUAGE C COST 1000 STABLE;
 
 /** @brief Compute the Banzhaf power index of an input variable */
 CREATE OR REPLACE FUNCTION banzhaf(
@@ -11609,7 +11615,7 @@ CREATE OR REPLACE FUNCTION compile_to_ddnnf_dot(
   token UUID,
   compiler TEXT = '')
   RETURNS TEXT AS
-  'provsql','compile_to_ddnnf_dot' LANGUAGE C;
+  'provsql','compile_to_ddnnf_dot' LANGUAGE C COST 1000;
 
 /**
  * @brief Return the compiled d-DNNF of a provenance circuit in the
@@ -11628,7 +11634,7 @@ CREATE OR REPLACE FUNCTION compile_to_ddnnf(
   token UUID,
   compiler TEXT = '')
   RETURNS TEXT AS
-  'provsql','compile_to_ddnnf' LANGUAGE C;
+  'provsql','compile_to_ddnnf' LANGUAGE C COST 1000;
 
 /**
  * @brief Structural statistics of the d-DNNF a compiler produces for a
@@ -12283,7 +12289,7 @@ CREATE FUNCTION provenance_evaluate_tropical_paths(
   token UUID, costs regclass, labels regclass,
   OUT cost FLOAT, OUT paths TEXT)
   AS 'provsql', 'provenance_evaluate_tropical_paths'
-  LANGUAGE C PARALLEL SAFE STABLE;
+  LANGUAGE C COST 100 PARALLEL SAFE STABLE;
 
 /** @brief Evaluate provenance as the least cost of a derivation, with the
  *  derivations of that cost
@@ -12309,7 +12315,7 @@ CREATE FUNCTION provenance_evaluate_best_path(
   token UUID, costs regclass, labels regclass,
   OUT cost FLOAT, OUT path TEXT[])
   AS 'provsql', 'provenance_evaluate_best_path'
-  LANGUAGE C PARALLEL SAFE STABLE;
+  LANGUAGE C COST 100 PARALLEL SAFE STABLE;
 
 /** @brief Evaluate provenance as one least-cost derivation, its cost and
  *  its labels

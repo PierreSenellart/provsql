@@ -9,6 +9,8 @@
 --   * ProvSQL can be used, data modification tracking included, without
 --     being a superuser.  Users see their own statements only in
 --     update_provenance.
+--   * Functions that read or evaluate a circuit tell the planner that they
+--     are costly.
 -- ----------------------------------------------------------------------
 
 SET LOCAL search_path TO provsql;
@@ -284,7 +286,7 @@ BEGIN
     END;
   END LOOP;
 END
-$$ LANGUAGE plpgsql VOLATILE;
+$$ LANGUAGE plpgsql ROWS 1 VOLATILE;
 
 -- ----------------------------------------------------------------------
 -- 5. Data modification tracking (PostgreSQL 14+)
@@ -743,5 +745,42 @@ $$;
   $sql$;
 END
 $do$;
+
+-- ----------------------------------------------------------------------
+-- 6. Hints on costs for the planner (ROWS 1 for resolve_input is above)
+-- ----------------------------------------------------------------------
+
+ALTER FUNCTION get_gate_type(uuid) COST 100;
+ALTER FUNCTION get_children(uuid) COST 100;
+ALTER FUNCTION get_prob(uuid) COST 100;
+ALTER FUNCTION get_infos(uuid) COST 100;
+ALTER FUNCTION get_extra(uuid) COST 100;
+ALTER FUNCTION probability_is_set(uuid) COST 100;
+ALTER FUNCTION probability_bounds(uuid) COST 100;
+ALTER FUNCTION provenance_evaluate_compiled(uuid, regclass, text, anyelement)
+  COST 100;
+ALTER FUNCTION provenance_evaluate(uuid, regclass, anyelement, regproc, regproc, regproc, regproc)
+  COST 100;
+ALTER FUNCTION provenance_evaluate_tropical_paths(uuid, regclass, regclass)
+  COST 100;
+ALTER FUNCTION provenance_evaluate_best_path(uuid, regclass, regclass) COST 100;
+
+ALTER FUNCTION probability_evaluate(uuid, text, text) COST 1000;
+ALTER FUNCTION probability(uuid, text, text) COST 1000;
+ALTER FUNCTION shapley(uuid, uuid, text, text, boolean) COST 1000;
+ALTER FUNCTION expected(anyelement, uuid, text, text) COST 1000;
+ALTER FUNCTION variance(anyelement, uuid, text, text) COST 1000;
+ALTER FUNCTION stddev(random_variable, uuid) COST 1000;
+ALTER FUNCTION moment(anyelement, integer, uuid, text, text) COST 1000;
+ALTER FUNCTION central_moment(anyelement, integer, uuid, text, text) COST 1000;
+ALTER FUNCTION quantile(anyelement, double precision, uuid, text, text) COST 1000;
+ALTER FUNCTION covariance(random_variable, random_variable, uuid) COST 1000;
+ALTER FUNCTION correlation(random_variable, random_variable, uuid) COST 1000;
+ALTER FUNCTION entropy(random_variable, uuid) COST 1000;
+ALTER FUNCTION kl(random_variable, random_variable) COST 1000;
+ALTER FUNCTION mutual_information(random_variable, random_variable) COST 1000;
+ALTER FUNCTION shapley_all_vars(uuid, text, text, boolean) COST 1000;
+ALTER FUNCTION compile_to_ddnnf(uuid, text) COST 1000;
+ALTER FUNCTION compile_to_ddnnf_dot(uuid, text) COST 1000;
 
 SELECT reset_constants_cache();
