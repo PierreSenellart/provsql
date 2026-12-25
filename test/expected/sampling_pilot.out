@@ -1,0 +1,8 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+repair_key
+
+(1 row)
+NOTICE:  within 5%: t, method = stopping-rule

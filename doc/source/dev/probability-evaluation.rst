@@ -512,8 +512,9 @@ request with tolerance (ε, δ), *C* = ln(2/δ)/ε².
      - 5·10⁻⁵ · (*S* + *N* log₂ *N*)
      - roots with an inversion-free certificate
    * - ``possible-worlds``
-     - 3·10⁻⁶ · *S* · 2\ :sup:`N`
-     - at most 30 inputs
+     - 3·10⁻⁶ · *S* · *W*, with *W* the number of worlds: 2\ :sup:`N`
+       times, for each multivalued block, its number of outcomes
+     - at most 2\ :sup:`30` worlds
    * - ``sieve``
      - 10⁻⁵ · *S* · 2\ :sup:`m`
      - monotone DNFs of at most 24 clauses
@@ -525,7 +526,8 @@ request with tolerance (ε, δ), *C* = ln(2/δ)/ε².
      - any circuit
    * - ``d-tree``, exact
      - 3·10⁻⁴ · *S* · *m*
-     - monotone DNFs only
+     - monotone DNFs; on any other circuit, as a last resort, once no other
+       method is left
    * - ``d-tree``, approximate
      - 4·10⁻⁴ · *S* / ε, plus 10⁻⁵ · *S* · *N* on a circuit that is not a
        monotone DNF
@@ -534,14 +536,17 @@ request with tolerance (ε, δ), *C* = ln(2/δ)/ε².
      - 10⁻⁵ · *S* · *C*
      - additive requests
    * - ``stopping-rule``
-     - 10⁻³ · *S* · *C*
+     - 8·10⁻⁶ · *V* · 4(e−2)(1+ε) · *C* / *p*, but at least 5, on a relative
+       request where a pilot sample gives an idea of *p*;
+       10⁻³ · *S* · *C* otherwise
      - relative or additive requests
    * - ``karp-luby``
      - 3·10⁻⁶ · *S* · *m* · *C*
      - monotone DNFs, relative or additive requests
 
 The features themselves have a cost: 2·10⁻⁶ · *S* for the DNF shape (which
-gives *m*), and 3·10⁻⁴ · *S* for the treewidth proxy *w*.
+gives *m*), 3·10⁻⁴ · *S* for the treewidth proxy *w*, and 2·10⁻³ · *S* for the
+pilot sample.
 
 The constants of the samplers are deliberately pessimistic.  Their running
 time depends on the probability *p* being computed (the stopping rule draws
@@ -549,6 +554,16 @@ about 1/*p* samples, and Karp–Luby varies by an order of magnitude with *p*
 on the same DNF), which no static feature predicts; a single constant can
 then only be an upper bound, so that the chooser never picks a sampler on
 an under-estimate.
+
+For a relative request, this bound can be a hundred times too high, and the
+chooser would spend that long on other methods first.  A *pilot sample* of 256
+worlds (``samplingPilot``) therefore estimates *p*, and the average number *V*
+of gates read per world, which short-circuiting can make much smaller than
+*S*.  With fewer than 10 successes, *p* may be arbitrarily small, and the upper
+bound is kept.  The pilot only serves to price the stopping rule: its draws
+come from a separate random stream and are not reused, so that the guarantee
+of the estimate is unaffected.  The floor of 5 ms leaves the deterministic
+methods the time to answer on easy circuits.
 
 **Selection.**  The chooser is a lazy uniform-cost search.  At each step,
 among the methods admissible for the requested guarantee and applicable to

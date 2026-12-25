@@ -846,16 +846,25 @@ static const double kCostTwProxyFeature  = 3e-4;  // O(S):                ~3e-4 
 // lesson as the d-tree).  karp-luby moved 14x (4 -> 52 ms on one DNF) purely with
 // p; the stopping rule's Dagum 1/p factor (it draws ~1/p worlds) took a rare-event
 // (p~0.06) circuit to 120-470 ms where a p~1 model predicts ~10.  A single
-// constant cannot be accurate across p, so these are upper bounds.  The chooser
-// then never UNDER-prices a sampler and picks a slow one: it prefers the
+// constant cannot be accurate across p, so these are upper bounds.  The stopping
+// rule is priced on a pilot sample instead (Feature::SamplingPilot), which gives
+// an idea of p unless it is small; the upper bound remains otherwise.  The chooser
+// then does not UNDER-price a sampler and pick a slow one: it prefers the
 // delta-independent d-tree (no 1/p, deterministic) and exact-when-cheaper, and
-// falls to a sampler only when it is the sole admissible option (non-DNF
-// relative / additive), where it is picked regardless of cost.  Net ordering: a
+// falls to a sampler when they are expected to take longer.  Net ordering: a
 // cheap exact method (independent ~5e-5*S, a tiny-m sieve) underbids the
 // estimators so the path returns EXACT; a DNF approximation goes to the d-tree;
 // only a hard non-DNF approximation reaches the samplers.
 static const double kCostMonteCarlo      = 1e-5;  // additive:     ~1e-5 * S * C  (p-independent, the clean one)
 static const double kCostStoppingRule    = 1e-3;  // relative univ: ~1e-3 * S * C  (pessimistic: covers the 1/p rare-event blow-up)
+// ... unless a pilot sample gives an idea of both p and the gates read per world:
+// the expected time is then known within a small factor, ~8e-6 ms per gate read.
+static const double kCostSamplingVisit   = 8e-6;
+static const unsigned kPilotSamples      = 256;
+static const unsigned kPilotMinSuccesses = 10;
+// Never less than this: a deterministic method gets the time to answer an easy
+// circuit, as its certified or exact result is worth a few ms.
+static const double kCostSamplingFloor   = 5.;
 static const double kCostKarpLuby        = 3e-6;  // relative DNF:  ~3e-6 * S * m * C (pessimistic: covers the p-dependent slow case)
 static const double kCostDTreeExact      = 3e-4;  // d-tree exact:  ~3e-4 * S * m (memoised Shannon; pessimistic vs tree-decomp on low tw)
 static const double kCostDTreeApprox     = 4e-4;  // d-tree approx: ~4e-4 * S / eps, DELTA-INDEPENDENT (deterministic -> overtakes samplers as delta shrinks)
@@ -932,6 +941,9 @@ struct EvalContext {
   /// Whether the caller falls back to sampling when no method applies: the
   /// methods of last resort (of infinite cost) are then left out.
   bool sampling_fallback = false;
+  /// Pilot sample of the circuit (Feature::SamplingPilot); empty until drawn.
+  SamplingPilot pilot;
+  bool pilot_computed_ = false;
 
   /// The circuit before the multivalued rewrite, if there were blocks to
   /// rewrite and few enough worlds.
@@ -1010,6 +1022,8 @@ struct EvalContext {
       return kCostDnfShapeFeature * static_cast<double>(circuit_size);  // O(S)
     case Feature::TreewidthProxy:
       return kCostTwProxyFeature * static_cast<double>(circuit_size);   // O(S)
+    case Feature::SamplingPilot:
+      return kCostSamplingVisit * static_cast<double>(circuit_size) * kPilotSamples;
     }
     return 0.;
   }
@@ -1018,6 +1032,7 @@ struct EvalContext {
     switch(f) {
     case Feature::DnfShape: return dnf_computed_;
     case Feature::TreewidthProxy: return tw_computed_;
+    case Feature::SamplingPilot: return pilot_computed_;
     }
     return true;
   }
@@ -1026,6 +1041,23 @@ struct EvalContext {
     switch(f) {
     case Feature::DnfShape: ensureDnfShape(); break;
     case Feature::TreewidthProxy: ensureTreewidthProxy(); break;
+    case Feature::SamplingPilot: ensureSamplingPilot(); break;
+    }
+  }
+
+  /// Draw the pilot sample.  A circuit the sampler does not support is left
+  /// without one: the stopping rule will report it, if tried.
+  void ensureSamplingPilot() {
+    if(pilot_computed_)
+      return;
+    pilot_computed_ = true;
+    if(gc == nullptr)
+      return;
+    try {
+      pilot = samplingPilot(*gc, gc_root, kPilotSamples);
+    } catch(const CircuitException &) {
+      if(provsql_interrupted)
+        throw;
     }
   }
 };
@@ -1340,7 +1372,7 @@ public:
   // treewidth; tw_proxy_ is a lower bound, so 2^tw_proxy * n is an optimistic
   // lower bound on the real cost (the build can still fail if the true treewidth
   // turns out above the bound -- the implicit half of the feature).
-  std::vector<Feature> requiredFeatures() const override {
+  std::vector<Feature> requiredFeatures(const Tolerance &) const override {
     return {Feature::TreewidthProxy};
   }
   bool applicable(const EvalContext &ctx, const Tolerance &) const override {
@@ -1613,7 +1645,7 @@ public:
   bool isDeterministic() const override { return false; } // (eps,delta) sampler
   // Cost / applicability need the DNF-shape feature; the chooser acquires it
   // before calling them.
-  std::vector<Feature> requiredFeatures() const override {
+  std::vector<Feature> requiredFeatures(const Tolerance &) const override {
     return {Feature::DnfShape};
   }
   bool applicable(const EvalContext &ctx, const Tolerance &) const override {
@@ -1664,9 +1696,26 @@ public:
   // above plain MC, but below the cheap exact methods so "exact when cheaper" wins.
   double estimatedCost(const EvalContext &ctx, const Tolerance &tol) const override {
     if(tol.epsilon <= 0.) return std::numeric_limits<double>::infinity();
-    return kCostStoppingRule * static_cast<double>(ctx.circuit_size)
-           * std::log(2.0 / tol.delta)
-           / (tol.epsilon * tol.epsilon);
+    const double budget = std::log(2.0 / tol.delta)
+                          / (tol.epsilon * tol.epsilon);
+    const double upper = kCostStoppingRule
+                         * static_cast<double>(ctx.circuit_size) * budget;
+    // Too few successes say little of p, which can be arbitrarily small.
+    if(ctx.pilot.successes < kPilotMinSuccesses)
+      return upper;
+    const double p = static_cast<double>(ctx.pilot.successes)
+                     / ctx.pilot.samples;
+    // The rule draws about 4 (e-2) (1+eps) ln(2/delta) / eps^2 / p worlds.
+    const double expected = kCostSamplingVisit * ctx.pilot.visits
+                            * 4. * (std::exp(1.) - 2.) * (1. + tol.epsilon)
+                            * budget / p;
+    return std::min(upper, std::max(kCostSamplingFloor, expected));
+  }
+  // On the additive path, monte-carlo is always cheaper: no need of a pilot.
+  std::vector<Feature> requiredFeatures(const Tolerance &tol) const override {
+    if(tol.kind == ToleranceKind::Relative && tol.epsilon > 0.)
+      return {Feature::SamplingPilot};
+    return {};
   }
   // Samples the generic circuit, blocks included: no need of the rewrite.
   bool handlesMultivalued() const override { return true; }
@@ -1691,7 +1740,7 @@ public:
   bool inDefaultChain() const override { return true; }
   // Cost / applicability need the DNF-shape feature; the chooser acquires it
   // before calling them.
-  std::vector<Feature> requiredFeatures() const override {
+  std::vector<Feature> requiredFeatures(const Tolerance &) const override {
     return {Feature::DnfShape};
   }
   bool applicable(const EvalContext &ctx, const Tolerance &) const override {
@@ -1747,7 +1796,7 @@ public:
   // shrinks.  On low treewidth the exact compilers still win on cost; the d-tree
   // is auto-selected for deterministic / low-delta approximation and for exact
   // where the treewidth exceeds tree-decomposition's cap.
-  std::vector<Feature> requiredFeatures() const override {
+  std::vector<Feature> requiredFeatures(const Tolerance &) const override {
     // DnfShape selects the optimised monotone-DNF clause path and supplies the
     // clause count for the exact cost; a non-DNF circuit uses the general
     // circuit recursion (dtreeBoundsCircuit), so the method is applicable either
@@ -2053,7 +2102,7 @@ R runPortfolio(EvalContext &ctx, const Tolerance &tol,
     std::set<Feature> pending;
     for(const ProbabilityMethod *m : portfolio) {
       bool ready = true;
-      for(Feature f : m->requiredFeatures())
+      for(Feature f : m->requiredFeatures(tol))
         if(acquired.find(f) == acquired.end()) { ready = false; pending.insert(f); }
       if(!ready || !m->applicable(ctx, tol))
         continue;
@@ -2159,7 +2208,8 @@ R runPortfolio(EvalContext &ctx, const Tolerance &tol,
                       std::chrono::steady_clock::now() - t0).count();
         provsql_notice("calibrate kind=feature which=%s S=%zu cost=%g ms=%g",
                        cheapest_f == Feature::DnfShape ? "DnfShape"
-                                                       : "TreewidthProxy",
+                       : cheapest_f == Feature::TreewidthProxy ? "TreewidthProxy"
+                       : "SamplingPilot",
                        ctx.circuit_size, cheapest_fc, ms);
       } else {
         ctx.acquireFeature(cheapest_f);

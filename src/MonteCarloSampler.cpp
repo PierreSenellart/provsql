@@ -128,6 +128,9 @@ public:
     fixed_ = world;
   }
 
+  /// Number of gates read so far, in all worlds.
+  unsigned long visits() const { return visits_; }
+
 private:
   /// Build the per-draw Distribution for a (possibly latent) gate_rv leaf,
   /// resolving wired parameters through evalScalar (so a shared latent
@@ -138,6 +141,7 @@ private:
 
   const GenericCircuit &gc_;
   std::mt19937_64 &rng_;
+  unsigned long visits_ = 0;
   // Truth of each gate in this world, indexed by gate: valid where its stamp
   // is the current iteration (see resetIteration), so that a world costs no
   // hash-node allocation per gate.
@@ -188,9 +192,15 @@ private:
   /// The multivalued blocks of the circuit: the alternatives
   /// (@c gate_mulinput) of each key.  Read at the first alternative met,
   /// kept across iterations.
-  std::unordered_map<gate_t, std::vector<gate_t> > blocks_;
+  struct Block {
+    /// The gates of the block, each with the index of its outcome.
+    std::vector<std::pair<gate_t, unsigned> > alternatives;
+    /// The distinct outcomes, each with the cumulative probability up to it.
+    std::vector<std::pair<double, unsigned> > outcomes;
+  };
+  std::unordered_map<gate_t, Block> blocks_;
   bool blocks_read_ = false;
-  const std::vector<gate_t> &blockOf(gate_t key);
+  const Block &blockOf(gate_t key);
   /// Draw the block of alternative @p g in this world: at most one of its
   /// alternatives is true, none with the probability they leave.  Memoises
   /// the truth value of them all.
@@ -211,13 +221,23 @@ bool Sampler::conjunctionHolds(const std::vector<gate_t> &conj)
   return true;
 }
 
-const std::vector<gate_t> &Sampler::blockOf(gate_t key)
+const Sampler::Block &Sampler::blockOf(gate_t key)
 {
   if(!blocks_read_) {
     for(std::size_t i = 0; i < gc_.getNbGates(); ++i) {
       const gate_t m{static_cast<std::underlying_type<gate_t>::type>(i)};
       if(gc_.getGateType(m) == gate_mulinput && !gc_.getWires(m).empty())
-        blocks_[gc_.getWires(m)[0]].push_back(m);
+        blocks_[gc_.getWires(m)[0]].alternatives.emplace_back(
+          m, gc_.getInfos(m).first);
+    }
+    for(auto &[k, block] : blocks_) {
+      std::unordered_set<unsigned> seen;
+      double cum = 0.;
+      for(const auto &[m, value] : block.alternatives)
+        if(seen.insert(value).second) {
+          cum += gc_.getProb(m);
+          block.outcomes.emplace_back(cum, value);
+        }
     }
     blocks_read_ = true;
   }
@@ -226,8 +246,8 @@ const std::vector<gate_t> &Sampler::blockOf(gate_t key)
 
 void Sampler::setBlock(gate_t key, std::optional<unsigned> value)
 {
-  for(const gate_t m : blockOf(key))
-    setBoolMemo(m, value && gc_.getInfos(m).first == *value);
+  for(const auto &[m, v] : blockOf(key).alternatives)
+    setBoolMemo(m, value && v == *value);
 }
 
 void Sampler::drawBlock(gate_t g)
@@ -238,15 +258,13 @@ void Sampler::drawBlock(gate_t g)
 
   std::uniform_real_distribution<double> u(0.0, 1.0);
   const double r = u(rng_);
-  double cum = 0.;
-  std::unordered_set<unsigned> seen;
   std::optional<unsigned> value;
-  for(const gate_t m : blockOf(key)) {
-    const unsigned v = gc_.getInfos(m).first;
-    if(!seen.insert(v).second) continue;
-    cum += gc_.getProb(m);
-    if(r < cum) { value = v; break; }
-  }
+  const auto &outcomes = blockOf(key).outcomes;
+  const auto it = std::upper_bound(
+    outcomes.begin(), outcomes.end(), r,
+    [](double x, const auto &o) { return x < o.first; });
+  if(it != outcomes.end())
+    value = it->second;
   setBlock(key, value);
 }
 
@@ -304,6 +322,7 @@ bool Sampler::fixUnknownHolds(gate_t sys, std::size_t target)
 
 bool Sampler::evalBool(gate_t g)
 {
+  ++visits_;
   if(const char *m = boolMemo(g)) return *m;
 
   bool result = false;
@@ -420,6 +439,7 @@ bool Sampler::evalBool(gate_t g)
 
 std::optional<double> Sampler::evalScalar(gate_t g)
 {
+  ++visits_;
   auto it = scalar_cache_.find(g);
   if(it != scalar_cache_.end()) return it->second;
 
@@ -1011,6 +1031,27 @@ double monteCarloRV(const GenericCircuit &gc, gate_t root, unsigned samples)
               "Interrupted after " + std::to_string(i + 1) + " samples");
   }
   return success * 1.0 / samples;
+}
+
+SamplingPilot samplingPilot(const GenericCircuit &gc, gate_t root,
+                            unsigned samples)
+{
+  SamplingPilot pilot;
+  std::mt19937_64 seed = seedRng();
+  std::seed_seq stream{static_cast<uint32_t>(seed()),
+                       static_cast<uint32_t>(seed()), 0x70696c6fu};
+  std::mt19937_64 rng(stream);
+  Sampler sampler(gc, rng);
+  for(unsigned s = 0; s < samples; ++s) {
+    provsql_poll_interrupt();
+    sampler.resetIteration();
+    if(sampler.evalBool(root))
+      ++pilot.successes;
+    ++pilot.samples;
+  }
+  if(pilot.samples > 0)
+    pilot.visits = static_cast<double>(sampler.visits()) / pilot.samples;
+  return pilot;
 }
 
 double monteCarloRVStopping(const GenericCircuit &gc, gate_t root,

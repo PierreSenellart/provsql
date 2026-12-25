@@ -74,9 +74,11 @@ struct Tolerance {
  * (@c O(V+E)) degeneracy lower bound on the circuit's treewidth that gates
  * @c tree-decomposition's cost -- it rules the method out when the bound already
  * exceeds the build's limit, while the bounded-treewidth build can still fail
- * implicitly when the bound is inconclusive.
+ * implicitly when the bound is inconclusive.  @c SamplingPilot draws a few
+ * worlds, to price the stopping rule on the probability and on the gates read
+ * per world.
  */
-enum class Feature { DnfShape, TreewidthProxy };
+enum class Feature { DnfShape, TreewidthProxy, SamplingPilot };
 
 /// Per-evaluation circuit state threaded to a method's @c evaluate (defined in
 /// @c probability_evaluate.cpp, where the Boolean/Generic circuit machinery is
@@ -121,7 +123,9 @@ public:
   /// they are meaningful (empty = a free estimate).  The chooser will not call
   /// @c estimatedCost / @c applicable until these are acquired, and acquires
   /// them lazily per the cost rule above.
-  virtual std::vector<Feature> requiredFeatures() const { return {}; }
+  virtual std::vector<Feature> requiredFeatures(const Tolerance &) const {
+    return {};
+  }
 
   /// Heuristic estimate of this method's cost on the current circuit (lower is
   /// cheaper).  Only called once @c requiredFeatures are acquired.  The chooser sorts admissible portfolio members by this and tries

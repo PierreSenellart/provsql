@@ -77,6 +77,24 @@ std::mt19937_64 seedRng();
  */
 double monteCarloRV(const GenericCircuit &gc, gate_t root, unsigned samples);
 
+/// What a few sampled worlds tell about the cost of sampling many.
+struct SamplingPilot {
+  unsigned samples = 0;    ///< Number of worlds drawn
+  unsigned successes = 0;  ///< How many the root holds in
+  double visits = 0.;      ///< Gates read per world, on average
+};
+
+/**
+ * @brief Draw a few worlds of @p gc, to price a sampler before choosing it.
+ *
+ * The draws are of a random stream of their own, also when
+ * @c provsql.monte_carlo_seed is set: an estimate computed later is
+ * independent of them, so that choosing a method upon them leaves its
+ * guarantee intact.
+ */
+SamplingPilot samplingPilot(const GenericCircuit &gc, gate_t root,
+                            unsigned samples);
+
 /**
  * @brief Whole-circuit @c (eps,delta)-relative probability via the
  *        Dagum-Karp-Luby-Ross stopping rule.
