@@ -873,8 +873,7 @@ invocation and its result are saved with the notebook, so a loaded
 notebook shows its evaluations without recomputing them.
 
 .. figure:: /_static/studio/notebook-circuit-cell.png
-   :alt: A circuit cell showing a small plus-rooted DAG with monus and
-         input gates, and below it an evaluation cell with the exact
+   :alt: A circuit cell showing a monus gate over input gates, and below it an evaluation cell with the exact
          probability of the token.
 
    A circuit cell (one suspect's provenance in the tutorial) and its

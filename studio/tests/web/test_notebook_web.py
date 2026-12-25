@@ -110,7 +110,7 @@ def test_seeded_tutorial_notebook_runs_end_to_end(open_studio) -> None:
     # run over EMPTY tables would pass the checks above while every result is
     # vacuous (DROP+CREATE succeed, data loads fail -> all tables empty).
     out = _api(page, "POST", "/api/exec",
-               {"sql": "SELECT count(*) = 20 AS all_persons_loaded FROM person",
+               {"sql": "SELECT count(*) = 19 AS all_persons_loaded FROM person",
                 "mode": "circuit", "prov_scheme": "semiring"})
     assert out["status"] == 200
     blob = str(out.get("json") or out.get("text"))

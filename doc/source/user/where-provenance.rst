@@ -75,7 +75,7 @@ Example
     -- Track where each output value came from
     SELECT p.name, where_provenance(provenance()) AS source
     FROM person p
-    JOIN sightings s ON p.id = s.person;
+    JOIN statement s ON p.id = s.person;
 
 Limitations
 ------------

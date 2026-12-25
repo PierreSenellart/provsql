@@ -84,10 +84,10 @@ try:
         print("notebook-mode.png")
 
         # --- Shot 2: circuit + eval cells from a suspects UUID. ---
-        # The Step-7 suspects table is a DISTINCT, so its tokens are
-        # plus-gates over the matching sightings.
+        # The Step-4 suspects view is an EXCEPT, so its tokens are
+        # monus gates: a witness, minus those who provide an alibi.
         suspects = page.locator(".nb-cell--sql",
-                                has_text="CREATE TABLE suspects").first
+                                has_text="VIEW suspects").first
         uuid_cell = suspects.locator(".nb-out [data-circuit-uuid]").first
         uuid_cell.scroll_into_view_if_needed()
         uuid_cell.click()
@@ -102,7 +102,7 @@ try:
             "", timeout=30000)
         page.wait_for_timeout(300)
         # One clipped shot covering the circuit cell and the eval cell.
-        circ.scroll_into_view_if_needed()
+        ev.scroll_into_view_if_needed()
         page.wait_for_timeout(200)
         box1 = circ.bounding_box()
         box2 = ev.bounding_box()

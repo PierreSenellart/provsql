@@ -4,10 +4,10 @@ Case Studies: Overview
 ======================
 
 The :doc:`tutorial <tutorial>` introduces the core workflow -- add
-provenance to a table, run a query, evaluate the result in a semiring --
-on a single small example. The **case studies** are further worked
-examples, each built around a realistic dataset and centred on a
-different aspect of ProvSQL.
+provenance to a table, run a query, read the provenance of the result,
+compute its probability -- on a single small example. The **case
+studies** are further worked examples, each built around a realistic
+dataset and centred on a different aspect of ProvSQL.
 
 Each case study states its scenario and tasks up front and can be read
 on its own. Most ship a single ``setup.sql`` to download and load; case
@@ -162,7 +162,7 @@ Setup and basics
    :widths: 40, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
 
    "``add_provenance``", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓"
-   "``remove_provenance``", "", "", "✓", "✓", "", "✓", "", "", "", ""
+   "``remove_provenance``", "✓", "", "✓", "✓", "", "✓", "", "", "", ""
    "``provenance()`` (``SELECT`` list)", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓"
    "``create_provenance_mapping`` (table)", "✓", "✓", "✓", "✓", "", "", "✓", "✓", "", ""
    "``create_provenance_mapping`` (``maintained``)", "", "", "", "", "✓", "", "", "", "", ""
@@ -182,9 +182,9 @@ Supported SQL constructs
    "``SELECT … FROM … WHERE`` / inner join", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "", "✓"
    "``NATURAL JOIN``", "", "", "", "", "", "", "", "", "", ""
    "Self-join", "✓", "✓", "", "✓", "", "✓", "", "✓", "", "✓"
-   "Subqueries in ``FROM`` / nested", "", "✓", "✓", "", "", "✓", "", "", "", "✓"
+   "Subqueries in ``FROM`` / nested", "✓", "✓", "✓", "", "", "✓", "", "", "", "✓"
    "``GROUP BY``", "", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓"
-   "``SELECT DISTINCT``", "✓", "✓", "", "✓", "", "✓", "", "✓", "", ""
+   "``SELECT DISTINCT``", "", "✓", "", "✓", "", "✓", "", "✓", "", ""
    "``EXCEPT`` (monus)", "✓", "✓", "", "✓", "", "✓", "", "", "", ""
    "``UNION`` / ``UNION ALL``", "", "", "", "", "", "", "✓", "✓", "", ""
    "``HAVING``", "", "", "✓", "", "", "", "✓", "✓", "", ""
@@ -195,13 +195,13 @@ Supported SQL constructs
    "``FILTER`` clause on aggregates", "", "", "✓", "", "", "", "", "", "", "✓"
    "``CREATE TABLE … AS SELECT``", "✓", "✓", "", "✓", "✓", "✓", "", "", "✓", ""
    "``CREATE MATERIALIZED VIEW``", "", "", "", "", "", "", "", "", "", ""
-   "Provenance-bearing view", "", "", "✓", "", "✓", "", "", "", "", "✓"
+   "Provenance-bearing view", "✓", "", "✓", "", "✓", "", "", "", "", "✓"
    "``INSERT … SELECT`` (provenance propagation)", "", "", "", "", "", "✓", "", "", "", ""
    "Outer join (``LEFT`` / ``RIGHT`` / ``FULL JOIN``)", "", "", "", "", "", "✓", "", "", "", "✓"
    "``EXISTS`` / ``NOT EXISTS`` subquery", "", "", "", "", "", "✓", "", "", "", ""
    "``IN`` / ``NOT IN`` subquery", "", "", "", "", "", "✓", "", "", "", ""
    "Quantified comparison (``= ANY`` / ``ALL``)", "", "", "", "", "", "✓", "", "", "", ""
-   "Scalar subquery", "", "", "", "", "", "", "✓", "", "✓", "✓"
+   "Scalar subquery", "✓", "", "", "", "", "", "✓", "", "✓", "✓"
    "``ARRAY(SELECT …)``", "", "", "", "", "", "", "", "", "", ""
    "``EXISTS (…)`` as a Boolean value in the ``SELECT`` list", "", "", "", "", "", "", "", "", "", "✓"
    "``INTERSECT``", "", "", "", "", "", "✓", "", "", "", ""
@@ -316,7 +316,7 @@ Semiring evaluation
    "``sr_boolean``", "", "", "", "✓", "", "", "", "", "", ""
    "``sr_boolexpr``", "", "✓", "", "", "", "✓", "", "", "", ""
    "``sr_formula``", "✓", "✓", "✓", "✓", "", "✓", "", "✓", "", ""
-   "``sr_counting``", "✓", "", "✓", "✓", "", "", "", "", "", ""
+   "``sr_counting``", "", "", "✓", "✓", "", "", "", "", "", ""
    "``sr_why``", "", "", "✓", "", "", "", "", "(✓)", "", ""
    "``sr_how``", "", "", "", "", "", "", "", "(✓)", "", ""
    "``sr_which``", "", "", "✓", "", "", "", "", "", "", ""
@@ -344,15 +344,15 @@ Probabilities
 
    "``set_prob``", "✓", "✓", "✓", "✓", "", "✓", "", "✓", "✓", "✓"
    "``get_prob``", "", "", "", "", "", "", "✓", "✓", "", ""
-   "``probability_evaluate`` (default fallback)", "", "✓", "✓", "", "", "✓", "", "✓", "✓", "✓"
-   "Conditioning operator ``|`` / ``cond`` / ``given``", "", "", "", "", "", "", "", "", "✓", ""
-   "``P(A | B)`` conditional probability", "", "", "", "", "", "", "", "", "✓", ""
+   "``probability_evaluate`` (default fallback)", "✓", "✓", "✓", "", "", "✓", "", "✓", "✓", "✓"
+   "Conditioning operator ``|`` / ``cond`` / ``given``", "✓", "", "", "", "", "", "", "", "✓", ""
+   "``P(A | B)`` conditional probability", "✓", "", "", "", "", "", "", "", "✓", ""
    "``expected(X | C)`` / ``variance(X | C)`` (conditional moments)", "", "", "", "", "", "", "", "", "✓", ""
    "``'independent'`` method", "", "(✓)", "", "", "", "", "✓", "✓", "✓", ""
-   "``'possible-worlds'`` method", "✓", "✓", "", "", "", "", "", "", "✓", ""
-   "``'monte-carlo'`` method", "(✓)", "✓", "", "✓", "", "", "✓", "✓", "✓", ""
-   "``'tree-decomposition'`` method", "(✓)", "✓", "", "", "", "✓", "✓", "✓", "", ""
-   "``'compilation'`` (d4 / c2d / dsharp / minic2d)", "(✓)", "✓", "", "", "", "", "", "✓", "", ""
+   "``'possible-worlds'`` method", "", "✓", "", "", "", "", "", "", "✓", ""
+   "``'monte-carlo'`` method", "", "✓", "", "✓", "", "", "✓", "✓", "✓", ""
+   "``'tree-decomposition'`` method", "", "✓", "", "", "", "✓", "✓", "✓", "", ""
+   "``'compilation'`` (d4 / c2d / dsharp / minic2d)", "", "✓", "", "", "", "", "", "✓", "", ""
    "``'inversion-free'`` method", "", "", "", "", "", "", "", "✓", "", ""
    "``'wmc'`` counters", "", "", "", "", "", "", "", "✓", "", ""
    "``'d-tree'`` method (certified anytime bounds)", "", "", "", "", "", "", "", "", "", ""
@@ -490,6 +490,6 @@ ProvSQL Studio
 
    "Circuit mode", "(✓)", "(✓)", "", "", "", "", "✓", "✓", "(✓)", ""
    "Contributions mode", "", "", "✓", "", "", "", "", "", "", ""
-   "Where mode", "(✓)", "✓", "", "", "", "", "", "", "", ""
+   "Where mode", "", "✓", "", "", "", "", "", "", "", ""
    "Temporal mode", "", "", "", "", "✓", "", "", "", "", ""
    "Notebook mode", "", "", "", "", "", "", "", "", "✓", ""

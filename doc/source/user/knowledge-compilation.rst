@@ -49,7 +49,7 @@ For the examples below, assign probabilities to the inputs first (see
 
 .. code-block:: postgresql
 
-    SELECT set_prob(provenance(), reliability) FROM sightings;
+    SELECT set_prob(provenance(), reliability) FROM person;
 
 From circuit to CNF
 -------------------
@@ -68,7 +68,7 @@ top:
 
 .. code-block:: postgresql
 
-    SELECT tseytin_cnf(provenance()) FROM suspects WHERE id = 1;
+    SELECT tseytin_cnf(provenance()) FROM suspects WHERE person = 'Jack';
 
 The output is DIMACS. With the default ``mapping => true`` it opens with
 one ``c input`` comment line per input variable, the self-documenting
@@ -100,7 +100,7 @@ weights separately:
 .. code-block:: postgresql
 
     SELECT tseytin_cnf(provenance(), weighted => false)
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 .. _tseytin-cnf-mapping:
 
@@ -127,16 +127,16 @@ tool's output back programmatically:
       '00000000-0000-0000-0000-000000000000');
 
 Feed it a concrete token: a literal UUID, one materialised in a plain
-table, or one read inline from a provenance-tracked relation
-(``FROM suspects s, tseytin_cnf_mapping(s.provsql) m``), whose rows then
-keep the provenance of the row of ``suspects`` they come from.
+table, or one read inline from a provenance-tracked table
+(``FROM person p, tseytin_cnf_mapping(p.provsql) m``), whose rows then
+keep the provenance of the row of ``person`` they come from.
 
 The ``variable`` column matches the DIMACS numbering, ``gate`` is the
 original-circuit input UUID, and ``probability`` its weight. In ProvSQL
 Studio, the Tseytin CNF panel goes one step further and annotates each
 ``c input`` line with the *source tuple* the variable came from
 (resolved from the tracked relations), so you can see at a glance that,
-say, variable 3 is ``suspects(5, …)``.
+say, variable 3 is ``person(5, …)``.
 
 From CNF to d-DNNF
 ------------------
@@ -152,7 +152,7 @@ the resulting d-DNNF as a GraphViz digraph over ``AND`` / ``OR`` /
 .. code-block:: postgresql
 
     SELECT compile_to_ddnnf_dot(provenance(), 'd4')
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 The second argument names the compiler. ProvSQL ships bindings for:
 
@@ -205,7 +205,7 @@ returns the same circuit in the standard c2d / d4 ``.nnf`` text format:
 .. code-block:: postgresql
 
     SELECT compile_to_ddnnf(provenance(), 'd4')
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 The output opens with an ``nnf <#nodes> <#edges> <#vars>`` header, then
 one line per node: ``L <lit>`` for a literal leaf, ``A <k> …`` for an
@@ -230,7 +230,7 @@ given compiler produces, as a jsonb object:
 .. code-block:: postgresql
 
     SELECT jsonb_pretty(ddnnf_stats(provenance(), 'd4'))
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 The object reports ``nodes`` and ``edges``, the ``and`` / ``or`` /
 ``not`` / ``inputs`` gate-type split, whether the result is ``smooth``
@@ -297,7 +297,7 @@ carrying the treewidth:
 .. code-block:: postgresql
 
     SELECT tree_decomposition_dot(provenance())
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 Weighted model counters: the ``wmc`` umbrella
 ---------------------------------------------
@@ -331,7 +331,7 @@ Invocation goes through :sqlfunc:`probability_evaluate`:
 .. code-block:: postgresql
 
     SELECT probability_evaluate(provenance(), 'wmc', 'ganak')
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 Switching between counters is a single-string change, which is what the
 benchmark below exploits to compare them on the same circuit.
@@ -349,7 +349,7 @@ circuit the probability evaluators actually use:
 .. code-block:: postgresql
 
     SELECT jsonb_pretty(simplified_circuit_subgraph(provenance()))
-    FROM suspects WHERE id = 1;
+    FROM suspects WHERE person = 'Jack';
 
 Each node carries its gate type, an inline ``extra`` field for typed
 leaves (random variables, ``cmp`` thresholds), and its depth, the

@@ -30,7 +30,7 @@ Or in bulk, from a column of the table itself:
 
 .. code-block:: postgresql
 
-    SELECT set_prob(provenance(), reliability) FROM sightings;
+    SELECT set_prob(provenance(), reliability) FROM person;
 
 Probabilities must be in the range ``[0, 1]``.
 
@@ -41,8 +41,8 @@ different input gate:
 
 .. code-block:: postgresql
 
-    UPDATE sightings SET provsql = provsql.replace_input(provsql, 0.3)
-      WHERE id = 42;
+    UPDATE person SET provsql = provsql.replace_input(provsql, 0.3)
+      WHERE id = 3;
 
 Results already derived keep the old probability; :doc:`persistence`
 covers this and the block form :sqlfunc:`replace_block` for

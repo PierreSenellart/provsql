@@ -5,30 +5,59 @@ add_provenance
 create_provenance_mapping
 
 (1 row)
-create_provenance_mapping
+remove_provenance
 
 (1 row)
 remove_provenance
 
 (1 row)
-person|c
-Daisey|0
-Audrey|1
-Jack|1
-Kyra|1
-Bart|2
-Demetra|2
-Ginny|2
-Harriette|2
-Karleen|2
-Roman|2
-Theodora|2
-Titus|2
-Daphine|4
-(13 rows)
+contradictions
+11
+(1 row)
 remove_provenance
 
 (1 row)
-person|round
-Karleen|0.99290
+plain_answers
+0
 (1 row)
+remove_provenance
+
+(1 row)
+person|prob
+Norah|0.630
+Jack|0.060
+Sheri|0.014
+(3 rows)
+remove_provenance
+
+(1 row)
+person|evidence
+Jack|Edwin ⊖ Jack
+Norah|Jack ⊖ Titus
+(2 rows)
+remove_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+name|step6|step7|step8
+Jack|0.232|0.747|0.896
+Norah|0.650|0.209|0.031
+(2 rows)
+remove_provenance
+
+(1 row)
+name|reliability|if_jack|if_norah
+Alaine|0.55|0.000|0.000
+Daisey|0.72|0.401|0.401
+Edwin|0.6|0.600|0.000
+Harriette|0.84|0.840|0.691
+Jack|0.9|0.900|0.178
+Roman|0.74|0.443|0.443
+Santina|0.85|0.850|0.699
+Titus|0.3|0.300|0.000
+(8 rows)
