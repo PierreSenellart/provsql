@@ -3,9 +3,10 @@
 # Upgrade-chain parity check: a database brought to the current version
 # through CREATE EXTENSION VERSION '1.0.0' + ALTER EXTENSION UPDATE must
 # be catalog-identical to a fresh CREATE EXTENSION -- same functions
-# (signature, return type, body hash, volatility, security), aggregates,
+# (signature, return type, body hash, language, volatility, strictness,
+# parallel safety, security, settings, privileges), aggregates,
 # operators (with commutators), casts (with their context), types, enum
-# values, and relations.
+# values, and relations (with their privileges and row-level security).
 #
 # This is the strong form of the extension_upgrade pg_regress canary:
 # the canary smoke-tests a handful of features, while this check proves
@@ -61,8 +62,10 @@ cat > "$TMP/dump.sql" <<'EOF'
 \pset tuples_only on
 SELECT 'FUNC|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
        || p.prorettype::regtype || '|' || md5(p.prosrc) || '|'
-       || p.provolatile::text || p.prosecdef::int
-FROM pg_proc p WHERE p.pronamespace = 'provsql'::regnamespace AND p.prokind <> 'a'
+       || p.provolatile::text || p.prosecdef::int || '|' || l.lanname || '|'
+       || p.proisstrict::int || p.proparallel::text || '|'
+       || coalesce(p.proconfig::text,'-') || '|' || coalesce(p.proacl::text,'-')
+FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.pronamespace = 'provsql'::regnamespace AND p.prokind <> 'a'
 ORDER BY 1;
 SELECT 'AGG|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
        || a.aggtransfn::regproc || '|' || a.aggfinalfn::regproc || '|' || coalesce(a.agginitval,'-')
@@ -83,8 +86,14 @@ WHERE t.typnamespace = 'provsql'::regnamespace AND t.typname NOT LIKE '\_%' ORDE
 SELECT 'ENUM|' || t.typname || '|' || e.enumsortorder || '|' || e.enumlabel
 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
 WHERE t.typnamespace = 'provsql'::regnamespace ORDER BY t.typname, e.enumsortorder;
-SELECT 'REL|' || c.relname || '|' || c.relkind::text FROM pg_class c
+SELECT 'REL|' || c.relname || '|' || c.relkind::text || '|' || c.relrowsecurity::int
+       || '|' || coalesce((SELECT string_agg(a::text, ',' ORDER BY a::text)
+                           FROM unnest(c.relacl) a), '-') FROM pg_class c
 WHERE c.relnamespace = 'provsql'::regnamespace AND c.relkind IN ('r','v','S') ORDER BY 1;
+SELECT 'POLICY|' || c.relname || '|' || pol.polname || '|' || pol.polcmd::text || '|'
+       || pg_get_expr(pol.polqual, pol.polrelid)
+FROM pg_policy pol JOIN pg_class c ON c.oid = pol.polrelid
+WHERE c.relnamespace = 'provsql'::regnamespace ORDER BY 1;
 -- Extension members that an upgrade script created OUTSIDE the provsql
 -- schema (a missing SET search_path) would be invisible to the queries
 -- above on both sides; list every member's schema to catch them.
