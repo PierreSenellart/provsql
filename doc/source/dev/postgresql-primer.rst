@@ -265,8 +265,9 @@ encountered are:
   ``SIGKILL`` it mid-run rather than waiting for it to finish. Two
   companion helpers handle the surrounding error reporting:
   :cfunc:`find_external_tool` pre-flights tool availability by
-  delegating to ``/bin/sh -c 'command -v ...'`` (so it sees the same
-  PATH resolution that the eventual invocation will), and
+  searching the same directories as the eventual invocation will
+  (in-process: a shell per registered tool would cost ~10 ms each, at
+  each evaluation, on a server without any), and
   :cfunc:`format_external_tool_status` decodes the tool's wait
   status -- distinguishing exit 127 (not found), exit 126 (not
   executable), termination by signal, and plain nonzero exit -- into

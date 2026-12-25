@@ -4,6 +4,18 @@ add_provenance
 (1 row)
 NOTICE:  hanging external tool interrupted by statement_timeout
 NOTICE:  external tool stopped by provsql.max_memory
+absent
+f
+(1 row)
+not_executable
+f
+(1 row)
+installed
+t
+(1 row)
+directory
+f
+(1 row)
 add_provenance
 
 (1 row)

@@ -16,6 +16,7 @@ extern "C" {
 #include <stdio.h>
 #include <errno.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 }
 
@@ -26,9 +27,9 @@ extern "C" {
 #include "provsql_interrupt.h"
 #include "provsql_config.h"
 
+#include <algorithm>
 #include <chrono>
 #include <string>
-#include <unordered_map>
 
 // PATH that /bin/sh resolves binaries against when the environment has no
 // PATH set. PostgreSQL backends inherit no PATH from systemd, so
@@ -111,6 +112,7 @@ static int run_in_own_pgroup(const std::string &cmdline)
 
   int status = 0;
   unsigned polls = 0;
+  long wait_us = 200;                 /* doubles up to 10 ms */
   const auto started = std::chrono::steady_clock::now();
   for (;;) {
     pid_t w = waitpid(child, &status, WNOHANG);
@@ -133,7 +135,7 @@ static int run_in_own_pgroup(const std::string &cmdline)
       do { r = waitpid(child, &status, 0); } while (r < 0 && errno == EINTR);
       break;
     }
-    /* provsql.max_memory: every 100 ms, the resident memory of the tool and
+    /* provsql.max_memory: about every 100 ms, the resident memory of the tool and
      * of the processes it forked (its process group), with what the
      * statement's evaluations have added to the backend; past the budget,
      * the group is killed as on a cancel. */
@@ -158,7 +160,10 @@ static int run_in_own_pgroup(const std::string &cmdline)
       tool_time_exceeded = true;
       break;
     }
-    pg_usleep(10000);                 /* 10 ms; an arriving signal wakes us via EINTR */
+    /* An arriving signal wakes us via EINTR.  Short waits first, not to delay
+     * the answer of a tool that takes a few ms. */
+    pg_usleep(wait_us);
+    wait_us = std::min(2 * wait_us, 10000L);
   }
   return status;
 #endif /* PROVSQL_NO_SUBPROCESS */
@@ -227,45 +232,36 @@ std::string find_external_tool(const std::string &name) {
   if (name.find('/') != std::string::npos)
     return access(name.c_str(), X_OK) == 0 ? name : "";
 
-  // Per-session positive-result cache, keyed on (tool_search_path, name).
-  // find_external_tool runs on every compilation() / Ganak() / ... call and
-  // each miss forks /bin/sh for `command -v`; memoizing the (common)
-  // successful lookups removes that fork on the hot path. Keying on the
-  // current provsql.tool_search_path means a runtime change to that
-  // PGC_USERSET GUC simply misses and re-probes -- no explicit invalidation.
-  // We cache positives only and re-probe on miss, mirroring the deliberate
-  // "don't cache failed lookups so pooled backends self-heal" choice for
-  // get_constants(): a tool installed mid-session is picked up on the next
-  // call rather than being remembered as absent. The embedded '\0' separates
-  // the two fields unambiguously (a C-string GUC value cannot contain it).
-  static std::unordered_map<std::string, std::string> tool_cache;
-  std::string key =
-    std::string(provsql_tool_search_path ? provsql_tool_search_path : "")
-    + '\0' + name;
-  auto cached = tool_cache.find(key);
-  if (cached != tool_cache.end())
-    return cached->second;
+#ifdef PROVSQL_NO_SUBPROCESS
+  return "";
+#else
+  // Search the PATH a tool is run with (see run_external_tool): the
+  // directories of provsql.tool_search_path, then those of the environment,
+  // or the shell's default.  The lookup is done here rather than by a shell
+  // (`command -v`): all the registered tools are looked up when none is
+  // installed, at each evaluation, and a process for each took ~10 ms.  Being
+  // cheap, it is not cached, so that a tool installed or removed during the
+  // session is noticed.
+  std::string path;
+  if (provsql_tool_search_path != NULL && provsql_tool_search_path[0] != '\0')
+    path = std::string(provsql_tool_search_path) + ':';
+  const char *env = getenv("PATH");
+  path += (env != NULL) ? env : DEFAULT_PATH;
 
-  // Delegate the search to /bin/sh via `command -v`, routed through
-  // run_external_tool() so the GUC override is honoured. This reuses
-  // exactly the PATH resolution that the eventual tool invocation will
-  // see, including the shell's compiled-in default when the environment
-  // has no PATH (typical inside a PostgreSQL backend).
-  //
-  // Single-quoting `name` defends against shell metacharacters; the
-  // five tool names provsql actually uses ("d4", "c2d", "minic2d",
-  // "dsharp", "weightmc", "graph-easy") contain none.
-  std::string check = "command -v '" + name + "' >/dev/null 2>&1";
-  // run_external_tool runs the probe in its own process group and raises
-  // any pending statement_timeout / cancel itself (so it does not surface
-  // as a spurious "tool not found").
-  int rv = run_external_tool(check);
-
-  if (rv == 0) {
-    tool_cache[key] = name;
-    return name;
+  for (std::size_t start = 0; start <= path.size(); ) {
+    const std::size_t end = std::min(path.find(':', start), path.size());
+    // An empty entry is the current directory
+    const std::string dir =
+      end > start ? path.substr(start, end - start) : std::string(".");
+    const std::string file = dir + '/' + name;
+    struct stat st;
+    if (stat(file.c_str(), &st) == 0 && S_ISREG(st.st_mode)
+        && access(file.c_str(), X_OK) == 0)
+      return name;
+    start = end + 1;
   }
   return "";
+#endif
 }
 
 std::string format_external_tool_status(int rv, const std::string &tool) {

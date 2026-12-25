@@ -99,14 +99,14 @@ private:
  * @brief Locate an external tool by name.
  *
  * Searches @c provsql_tool_search_path (colon-separated), then @c $PATH, for
- * an executable file matching @p name (via @c access(X_OK)). Returns the
- * full path on success, or the empty string if nothing matches.
+ * an executable regular file named @p name.  The search is done at each call,
+ * without a subprocess nor a cache.
  *
  * Names containing a slash are treated as paths and tested directly without
  * any directory walk.
  *
  * @param name  Bare executable name (e.g. @c "d4") or a path.
- * @return      Resolved path, or @c "" if @p name is not found.
+ * @return      @p name if it is found, @c "" otherwise.
  */
 std::string find_external_tool(const std::string &name);
 

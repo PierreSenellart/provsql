@@ -83,6 +83,18 @@ EXCEPTION
 END $$;
 RESET statement_timeout;
 
+-- A tool is looked up in provsql.tool_search_path at each call: one installed
+-- or removed during the session is noticed.  A directory, or a file that is not
+-- executable, is not a tool.
+SELECT tool_available('provsql-fake-tool') AS absent;
+\! printf '#!/bin/sh\n' > /tmp/provsql_extcancel/mem/provsql-fake-tool
+SELECT tool_available('provsql-fake-tool') AS not_executable;
+\! chmod 755 /tmp/provsql_extcancel/mem/provsql-fake-tool
+SELECT tool_available('provsql-fake-tool') AS installed;
+\! rm /tmp/provsql_extcancel/mem/provsql-fake-tool && mkdir /tmp/provsql_extcancel/mem/provsql-fake-tool
+SELECT tool_available('provsql-fake-tool') AS directory;
+\! rmdir /tmp/provsql_extcancel/mem/provsql-fake-tool
+
 -- With the method left to the chooser, only the tool stops: 'd-tree' answers.
 CREATE TABLE extc2 AS SELECT i AS id FROM generate_series(1,18) i;
 SELECT add_provenance('extc2');
