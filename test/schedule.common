@@ -104,7 +104,7 @@ test: continuous_latent continuous_posterior continuous_latent_aggregate continu
 test: continuous_mixture_analytic
 test: continuous_mixture_support
 test: continuous_mixture_histogram
-test: continuous_mixture_hybrid continuous_categorical continuous_aggregation continuous_order_statistics continuous_covariance continuous_stat_aggregates
+test: continuous_mixture_hybrid continuous_categorical categorical_correlation continuous_aggregation continuous_order_statistics continuous_covariance continuous_stat_aggregates
 
 # More continuous features, case studies 6 and 8, PROV export, table
 # metadata, and the safe-query rewriter

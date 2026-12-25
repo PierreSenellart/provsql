@@ -1,0 +1,23 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+event|p
+2x=4 & x=2|0.300000
+2x>3 & x<2.5|0.300000
+alt2 & 2x<5|0.300000
+mix=1 alone|0.300000
+x=2 & x<>2|0.000000
+x=2 & x=3|0.000000
+x>1.5 & x<2.5|0.300000
+x>1.5 | x<2.5|1.000000
+(8 rows)
+event|method
+(0 rows)
+event|method
+(0 rows)
+add_provenance
+
+(1 row)
+NOTICE:  query: 0.300000
+NOTICE:  moment: 2.000000

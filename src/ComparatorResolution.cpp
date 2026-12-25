@@ -75,6 +75,15 @@ void resolveComparators(GenericCircuit &gc, gate_t root,
   // none.
   const unsigned constant_cmp = runConstantCmpDecider(gc);
 
+  // A categorical variable against a constant: exactly the disjunction of the
+  // alternatives that satisfy the comparison.  Runs whatever the options, and
+  // before the decomposer, which would sample such comparisons.
+  const unsigned categorical = runCategoricalCmpResolver(gc);
+
+  // The other equalities of discrete quantities, where they are independent of
+  // the rest of the circuit.
+  const unsigned equality = runDiscreteEqualityResolver(gc, root);
+
   // Island decomposer: group continuous-island comparators by base-RV
   // footprint overlap and inline a joint-distribution table (a gate_plus
   // over gate_mulinputs) for each shared group, so correlated comparators
@@ -83,7 +92,8 @@ void resolveComparators(GenericCircuit &gc, gate_t root,
   // into an independent marginal Bernoulli.  See the header for why the
   // moment path passes decompose == false.
   if (decompose && provsql_hybrid_evaluation)
-    runHybridDecomposer(gc, static_cast<unsigned>(provsql_rv_mc_samples));
+    runHybridDecomposer(gc, root,
+                        static_cast<unsigned>(provsql_rv_mc_samples));
 
   const std::size_t gates_before = count_reachable(gc, root);
 
@@ -109,14 +119,16 @@ void resolveComparators(GenericCircuit &gc, gate_t root,
   const unsigned always_true = runHavingAlwaysTrueRewriter(gc);
 
   const unsigned total =
-    case_cmp + reflexive + constant_cmp + analytic + count_cmp + minmax + sum +
+    case_cmp + reflexive + constant_cmp + categorical + equality + analytic + count_cmp + minmax + sum +
     agg_marginal + always_true;
   if (total > 0 && provsql_verbose >= 5) {
     const std::size_t gates_after = count_reachable(gc, root);
     std::vector<std::string> parts;
     if (case_cmp > 0)     parts.push_back(std::to_string(case_cmp) + " guarded selection");
     if (reflexive > 0)    parts.push_back(std::to_string(reflexive) + " reflexive comparison");
-    if (analytic > 0)     parts.push_back(std::to_string(analytic) + " analytic");
+    if (categorical + equality + analytic > 0)
+      parts.push_back(
+        std::to_string(categorical + equality + analytic) + " analytic");
     if (count_cmp > 0)    parts.push_back(std::to_string(count_cmp) + " Poisson-binomial");
     if (minmax > 0)       parts.push_back(std::to_string(minmax) + " min/max");
     if (sum > 0)          parts.push_back(std::to_string(sum) + " weighted-sum");

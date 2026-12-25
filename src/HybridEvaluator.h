@@ -194,7 +194,7 @@ unsigned foldDegenerateMixtures(GenericCircuit &gc, bool read_probabilities);
  * @c gate_input via @c GenericCircuit::resolveCmpToBernoulli.
  *
  * **Multi-cmp shared-island groups** (k comparators sharing one or
- * more base @c gate_rv leaves, detected via pairwise footprint
+ * more base @c gate_rv leaves, categorical variables or mixtures, detected via pairwise footprint
  * overlap with union-find) are resolved by inlining a 2^k joint
  * distribution table:
  * - One anonymous @c gate_input acts as the block key.
@@ -214,11 +214,13 @@ unsigned foldDegenerateMixtures(GenericCircuit &gc, bool read_probabilities);
  * materialisation bounded.
  *
  * @param gc       Circuit to mutate in place.
+ * @param root     Root of the circuit: what it does not reach does not count
+ *                 as a use of a random source outside a group.
  * @param samples  Number of MC iterations used per marginalisation.
  *                 Callers typically pass @c provsql_rv_mc_samples.
  * @return         Number of comparators resolved by this pass.
  */
-unsigned runHybridDecomposer(GenericCircuit &gc, unsigned samples);
+unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples);
 
 }  // namespace provsql
 

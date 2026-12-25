@@ -27,6 +27,7 @@
 #include "provsql_utils_cpp.h"
 #include "provsql_interrupt.h"
 
+#include <unordered_set>
 #include <vector>
 
 extern "C" {
@@ -168,9 +169,22 @@ BooleanCircuit getBooleanCircuit(
   for(gate_t u: gc.getInputs()) {
     gc_to_bc[u]=c.setGate(gc.getUUID(u), BooleanGate::IN, gc.getProb(u));
   }
+  /* Only the alternatives of blocks the root reaches: the simplifier leaves
+   * unreferenced copies of some, which would count twice in their block. */
+  std::unordered_set<gate_t> reached;
+  {
+    std::vector<gate_t> todo{ggate};
+    while(!todo.empty()) {
+      const gate_t u = todo.back();
+      todo.pop_back();
+      if(reached.insert(u).second)
+        for(gate_t w: gc.getWires(u))
+          todo.push_back(w);
+    }
+  }
   for(size_t i=0; i<gc.getNbGates(); ++i) {
     auto u=static_cast<gate_t>(i);
-    if(gc.getGateType(u)==gate_mulinput) {
+    if(gc.getGateType(u)==gate_mulinput && reached.count(u)) {
       gc_to_bc[u]=c.setGate(gc.getUUID(u), BooleanGate::MULIN, gc.getProb(u));
       c.setInfo(gc_to_bc[u], gc.getInfos(u).first);
       c.addWire(

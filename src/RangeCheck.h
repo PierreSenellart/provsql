@@ -275,6 +275,21 @@ analyticalHistogram(const ClosedFormShape &shape, int bins);
 unsigned runRangeCheck(GenericCircuit &gc);
 
 /**
+ * @brief Resolve the equalities (@c EQ, @c NE) of independent discrete
+ *        quantities to their exact probability.
+ *
+ * Only where nothing they compare is used elsewhere under @p root: the
+ * Bernoulli @c gate_input a comparison becomes is independent of the rest of
+ * the circuit.  The others are left for the evaluation of correlated
+ * comparisons.
+ *
+ * @param gc    Circuit to mutate in place.
+ * @param root  Root of the circuit.
+ * @return      Number of comparisons resolved by this pass.
+ */
+unsigned runDiscreteEqualityResolver(GenericCircuit &gc, gate_t root);
+
+/**
  * @brief Probability-side pre-pass that rewrites @c gate_cmp gates
  *        provably true on the agg's value-interval to a @c gate_plus
  *        over the agg's per-row K-gates.

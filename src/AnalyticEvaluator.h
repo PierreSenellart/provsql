@@ -92,6 +92,20 @@ double pdfAt(const DistributionSpec &d, double c);
  */
 unsigned runAnalyticEvaluator(GenericCircuit &gc);
 
+/**
+ * @brief Resolve the comparisons of a categorical variable with a constant.
+ *
+ * Such a comparison holds exactly when one of the outcomes that satisfy it is
+ * drawn: it is rewritten in place as the @c gate_plus of their
+ * @c gate_mulinput alternatives.  Unlike a Bernoulli of the same probability,
+ * this keeps its correlation with the other comparisons of the variable, and
+ * with any other use of its alternatives.
+ *
+ * @param gc  Circuit to mutate in place.
+ * @return    Number of comparisons resolved by this pass.
+ */
+unsigned runCategoricalCmpResolver(GenericCircuit &gc);
+
 }  // namespace provsql
 
 #endif  // PROVSQL_ANALYTIC_EVALUATOR_H

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "Aggregation.h"        // ComparisonOperator + cmpOpFromOid
@@ -135,40 +136,37 @@ bareRv(const GenericCircuit &gc, gate_t g)
   return parse_distribution_spec(gc.getExtra(g));
 }
 
-/* Closed-form P(X cmp c) for a categorical-form gate_mixture X.  X's
- * wires are [key, mul_1, ..., mul_n]; each mul_i carries its
- * probability in set_prob and its outcome value in extra (parsed as
- * float8).  The probability is just the sum of π_i over mulinputs
- * whose value satisfies the predicate.
- *
- * EQ / NE are exact too in this setting (X = c iff some outcome equals
- * c with positive mass): the RangeCheck pre-pass treats EQ / NE over
- * continuous RVs as P=0 / P=1, but a categorical is discrete so we
- * decide them here.  Returns NaN if any mulinput's extra fails to
- * parse as a finite float8 -- the cmp then falls through to MC. */
-double categoricalDecide(const GenericCircuit &gc, gate_t mix,
-                         ComparisonOperator op, double c)
+/** @brief The alternatives of the block of @p key, by value index: for each
+ *  index the first @c gate_mulinput of the circuit that has it.  The
+ *  simplifier copies the alternatives of a variable it scales or shifts,
+ *  under the same key and indexes, and the copies stand for the same events:
+ *  comparisons have to refer to a common representative. */
+using BlockAlternatives = std::unordered_map<unsigned, gate_t>;
+
+std::unordered_map<gate_t, BlockAlternatives>
+blockAlternatives(const GenericCircuit &gc)
 {
-  const auto &wires = gc.getWires(mix);
-  double p = 0.0;
-  for (std::size_t i = 1; i < wires.size(); ++i) {
-    double v;
-    try { v = parseDoubleStrict(gc.getExtra(wires[i])); }
-    catch (const CircuitException &) {
-      return std::numeric_limits<double>::quiet_NaN();
-    }
-    bool hit = false;
-    switch (op) {
-      case ComparisonOperator::LT: hit = v <  c; break;
-      case ComparisonOperator::LE: hit = v <= c; break;
-      case ComparisonOperator::GT: hit = v >  c; break;
-      case ComparisonOperator::GE: hit = v >= c; break;
-      case ComparisonOperator::EQ: hit = v == c; break;
-      case ComparisonOperator::NE: hit = v != c; break;
-    }
-    if (hit) p += gc.getProb(wires[i]);
+  std::unordered_map<gate_t, BlockAlternatives> blocks;
+  for (std::size_t i = 0; i < gc.getNbGates(); ++i) {
+    const auto g = static_cast<gate_t>(i);
+    if (gc.getGateType(g) == gate_mulinput && !gc.getWires(g).empty())
+      blocks[gc.getWires(g)[0]].emplace(
+        static_cast<unsigned>(gc.getInfos(g).first), g);
   }
-  return p;
+  return blocks;
+}
+
+bool satisfies(double v, ComparisonOperator op, double c)
+{
+  switch (op) {
+    case ComparisonOperator::LT: return v <  c;
+    case ComparisonOperator::LE: return v <= c;
+    case ComparisonOperator::GT: return v >  c;
+    case ComparisonOperator::GE: return v >= c;
+    case ComparisonOperator::EQ: return v == c;
+    case ComparisonOperator::NE: return v != c;
+  }
+  return false;
 }
 
 /**
@@ -205,19 +203,6 @@ double tryAnalyticDecide(const GenericCircuit &gc, gate_t cmp_gate)
     if (!std::isnan(c)) return cdfDecide(*specX, flipCmpOp(op), c);
   }
 
-  /* Categorical mixture cmp constant: exact sum of mass over the
-   * mulinputs whose value satisfies the predicate.  EQ / NE are
-   * meaningful on a discrete distribution and decided here rather
-   * than the continuous-default route RangeCheck takes. */
-  if (gc.isCategoricalMixture(lhs)) {
-    double c = bareValue(gc, rhs);
-    if (!std::isnan(c)) return categoricalDecide(gc, lhs, op, c);
-  }
-  if (gc.isCategoricalMixture(rhs)) {
-    double c = bareValue(gc, lhs);
-    if (!std::isnan(c)) return categoricalDecide(gc, rhs, flipCmpOp(op), c);
-  }
-
   /* X cmp Y, both bare RVs of the same family with a closed form
    * (Normal-Normal, Exp-Exp, Uniform-Uniform).  The @c X cmp X same-UUID case
    * is handled upstream by RangeCheck's identity shortcut, so by the time we
@@ -234,6 +219,51 @@ double tryAnalyticDecide(const GenericCircuit &gc, gate_t cmp_gate)
 }
 
 }  // namespace
+
+unsigned runCategoricalCmpResolver(GenericCircuit &gc)
+{
+  unsigned resolved = 0;
+  const auto nb = gc.getNbGates();
+  std::optional<std::unordered_map<gate_t, BlockAlternatives> > blocks;
+
+  for (std::size_t i = 0; i < nb; ++i) {
+    const auto cmp = static_cast<gate_t>(i);
+    if (gc.getGateType(cmp) != gate_cmp) continue;
+    const auto &wires = gc.getWires(cmp);
+    if (wires.size() != 2) continue;
+    bool ok = false;
+    ComparisonOperator op = cmpOpFromOid(gc.getInfos(cmp).first, ok);
+    if (!ok) continue;
+
+    gate_t mix = wires[0];
+    double c = bareValue(gc, wires[1]);
+    if (!gc.isCategoricalMixture(mix)) {
+      mix = wires[1];
+      c = bareValue(gc, wires[0]);
+      op = flipCmpOp(op);
+      if (!gc.isCategoricalMixture(mix)) continue;
+    }
+    if (std::isnan(c)) continue;
+
+    if (!blocks) blocks = blockAlternatives(gc);
+    const auto &mw = gc.getWires(mix);
+    const auto &alternatives = blocks->at(mw[0]);
+    std::vector<gate_t> matching;
+    bool parsed = true;
+    for (std::size_t k = 1; k < mw.size(); ++k) {
+      double v;
+      try { v = parseDoubleStrict(gc.getExtra(mw[k])); }
+      catch (const CircuitException &) { parsed = false; break; }
+      if (satisfies(v, op, c))
+        matching.push_back(alternatives.at(
+          static_cast<unsigned>(gc.getInfos(mw[k]).first)));
+    }
+    if (!parsed) continue;
+    gc.resolveToPlus(cmp, std::move(matching));
+    ++resolved;
+  }
+  return resolved;
+}
 
 unsigned runAnalyticEvaluator(GenericCircuit &gc)
 {

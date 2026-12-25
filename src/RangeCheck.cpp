@@ -1015,6 +1015,97 @@ collectDiracMassMap(const GenericCircuit &gc, gate_t g,
 
 }  // namespace
 
+/** @brief The probability that two sides with statically known discrete
+ *  distributions, and no random leaf in common, are equal (@c EQ) or not
+ *  (@c NE); NaN where they are not such sides.
+ *
+ * When both sides have extractable @c (value -> mass) maps AND the two
+ * sub-circuits are independent (random-leaf footprints disjoint), the
+ * convolution at zero of @c (X - Y) has support exactly on
+ * @c Dirac(X) ∩ Dirac(Y) with mass <tt>M_X(v) · M_Y(v)</tt> per overlapping
+ * value; the continuous and continuous-vs-Dirac contributions vanish by
+ * measure zero.  The independence test is essential: two mixtures sharing a
+ * Bernoulli @c p_token are correlated, and @c P(X=Y) cannot be recovered from
+ * the marginals alone. */
+static double decideDiscreteEquality(
+  const GenericCircuit &gc, gate_t lhs, gate_t rhs, ComparisonOperator op,
+  std::unordered_map<gate_t, DiracMapOpt> &dirac_cache,
+  std::unordered_map<gate_t, std::unordered_set<gate_t> > &leaf_cache)
+{
+  constexpr double undecided = std::numeric_limits<double>::quiet_NaN();
+  const auto m_l = collectDiracMassMap(gc, lhs, dirac_cache);
+  const auto m_r = collectDiracMassMap(gc, rhs, dirac_cache);
+  if (!m_l || !m_r) return undecided;
+  const auto leaves_l = collectRandomLeaves(gc, lhs, leaf_cache);
+  const auto leaves_r = collectRandomLeaves(gc, rhs, leaf_cache);
+  for (gate_t leaf : leaves_l)
+    if (leaves_r.count(leaf)) return undecided;
+
+  double p_eq = 0.0;
+  /* Iterate over the smaller map to keep the sum at
+   * O(min(|M_l|, |M_r|)) lookups. */
+  const DiracMap &small = (m_l->size() <= m_r->size()) ? *m_l : *m_r;
+  const DiracMap &large = (m_l->size() <= m_r->size()) ? *m_r : *m_l;
+  for (const auto &[v, mass] : small) {
+    const auto fit = large.find(v);
+    if (fit != large.end()) p_eq += mass * fit->second;
+  }
+  /* Floating-point summation of masses might overshoot by an ULP */
+  p_eq = std::min(1.0, std::max(0.0, p_eq));
+  return (op == ComparisonOperator::EQ) ? p_eq : 1.0 - p_eq;
+}
+
+unsigned runDiscreteEqualityResolver(GenericCircuit &gc, gate_t root)
+{
+  /* References to each gate from the circuit under the root */
+  std::unordered_map<gate_t, unsigned> references;
+  std::vector<gate_t> cmps;
+  {
+    std::unordered_set<gate_t> seen;
+    std::vector<gate_t> todo{root};
+    while (!todo.empty()) {
+      const gate_t g = todo.back(); todo.pop_back();
+      if (!seen.insert(g).second) continue;
+      if (gc.getGateType(g) == gate_cmp) cmps.push_back(g);
+      for (gate_t w : gc.getWires(g)) { ++references[w]; todo.push_back(w); }
+    }
+  }
+
+  /* Whether a random part of what cmp compares is used elsewhere */
+  const auto shared = [&](gate_t cmp) {
+    std::unordered_map<gate_t, unsigned> inside;
+    std::unordered_set<gate_t> seen;
+    std::vector<gate_t> todo{cmp};
+    while (!todo.empty()) {
+      const gate_t g = todo.back(); todo.pop_back();
+      if (!seen.insert(g).second) continue;
+      for (gate_t w : gc.getWires(g)) { ++inside[w]; todo.push_back(w); }
+    }
+    for (const auto &[g, n] : inside)
+      if (gc.getGateType(g) != gate_value && references.at(g) > n)
+        return true;
+    return false;
+  };
+
+  std::unordered_map<gate_t, DiracMapOpt> dirac_cache;
+  std::unordered_map<gate_t, std::unordered_set<gate_t> > leaf_cache;
+  unsigned resolved = 0;
+  for (gate_t c : cmps) {
+    bool ok = false;
+    const ComparisonOperator op = cmpOpFromOid(gc.getInfos(c).first, ok);
+    if (!ok || (op != ComparisonOperator::EQ && op != ComparisonOperator::NE))
+      continue;
+    const auto &wires = gc.getWires(c);
+    if (wires.size() != 2) continue;
+    const double p = decideDiscreteEquality(gc, wires[0], wires[1], op,
+                                            dirac_cache, leaf_cache);
+    if (std::isnan(p) || shared(c)) continue;
+    gc.resolveCmpToBernoulli(c, p);
+    ++resolved;
+  }
+  return resolved;
+}
+
 unsigned runRangeCheck(GenericCircuit &gc)
 {
   std::unordered_map<gate_t, Interval> cache;
@@ -1106,56 +1197,16 @@ unsigned runRangeCheck(GenericCircuit &gc)
         continue;
       }
 
-      /* Exact Dirac sum-product.  When both sides have extractable
-       * @c (value -> mass) maps AND the two sub-circuits are
-       * independent (random-leaf footprints disjoint), the
-       * convolution at zero of @c (X - Y) has support exactly on
-       * @c Dirac(X) ∩ Dirac(Y) with mass
-       * <tt>M_X(v) · M_Y(v)</tt> per overlapping value; the
-       * continuous and continuous-vs-Dirac contributions vanish by
-       * measure zero.  This generalises the bare-disjoint case to
-       * any pair of statically-known discrete distributions:
-       * <tt>P(categorical(a) = categorical(b))</tt> with overlapping
-       * outcomes, mixtures with @c as_random branches, etc.
-       *
-       * The independence test is essential: two mixtures sharing a
-       * Bernoulli @c p_token are correlated and the sum-product
-       * factoring breaks (the actual @c P(X=Y) cannot be recovered
-       * from the marginals alone).  @c collectRandomLeaves'
-       * footprint-disjoint check is the gate.
-       *
-       * When both maps are empty (purely continuous on both sides)
-       * the existing branch above already fired, so the sum-product
-       * path here only runs for at-least-one-discrete shapes. */
-      auto m_l = collectDiracMassMap(gc, wires[0], dirac_cache);
-      auto m_r = collectDiracMassMap(gc, wires[1], dirac_cache);
-      if (m_l && m_r) {
-        const auto &leaves_l = collectRandomLeaves(gc, wires[0], leaf_cache);
-        const auto &leaves_r = collectRandomLeaves(gc, wires[1], leaf_cache);
-        bool independent = true;
-        for (gate_t leaf : leaves_l) {
-          if (leaves_r.count(leaf)) { independent = false; break; }
-        }
-        if (independent) {
-          double p_eq = 0.0;
-          /* Iterate over the smaller map to keep the sum at
-           * O(min(|M_l|, |M_r|)) lookups. */
-          const DiracMap *small = (m_l->size() <= m_r->size()) ? &*m_l : &*m_r;
-          const DiracMap *large = (m_l->size() <= m_r->size()) ? &*m_r : &*m_l;
-          for (const auto &[v, mass] : *small) {
-            auto fit = large->find(v);
-            if (fit != large->end()) p_eq += mass * fit->second;
-          }
-          /* Clamp into @c [0, 1] defensively: floating-point summation
-           * of masses (each in [0, 1]) might overshoot by an ULP, and
-           * @c resolveCmpToBernoulli requires a strict probability. */
-          if (p_eq < 0.0) p_eq = 0.0;
-          if (p_eq > 1.0) p_eq = 1.0;
-          double p = (op == ComparisonOperator::EQ) ? p_eq : 1.0 - p_eq;
-          gc.resolveCmpToBernoulli(c, p);
-          ++resolved;
-          continue;
-        }
+      /* Two discrete sides: only a certain answer is recorded here.  Any
+       * other one is an event of its own, correlated with every other use of
+       * the variables compared, which a Bernoulli would not be: it is left to
+       * resolveComparators (runDiscreteEqualityResolver). */
+      const double p = decideDiscreteEquality(gc, wires[0], wires[1], op,
+                                              dirac_cache, leaf_cache);
+      if (p == 0.0 || p == 1.0) {
+        gc.resolveCmpToBernoulli(c, p);
+        ++resolved;
+        continue;
       }
     }
 

@@ -1616,9 +1616,16 @@ void collect_cmp_rv_footprint(const GenericCircuit &gc, gate_t cmp_gate,
       continue;
     }
     if (t == gate_mixture) {
-      /* Categorical-form mixture (from @c provsql.categorical):
-       * discrete leaves, no continuous identities below.  Stop. */
-      if (gc.isCategoricalMixture(g)) continue;
+      /* Categorical-form mixture (from @c provsql.categorical): its
+       * identity is that of its block, which the scaled or shifted copies
+       * made by the simplifier share. */
+      if (gc.isCategoricalMixture(g)) {
+        fp.insert(gc.getWires(g)[0]);
+        continue;
+      }
+      /* Comparisons of one mixture are correlated even if its branches are
+       * constants. */
+      fp.insert(g);
       /* Classic 3-wire mixture: descend into the scalar branches but
        * NOT into the Bernoulli (wires[0] is a gate_input, not a
        * continuous RV identity).  Two cmps that share a mixture's
@@ -1655,8 +1662,9 @@ void collect_cmp_rv_footprint(const GenericCircuit &gc, gate_t cmp_gate,
  * other uses &ndash; a semantics change &ndash; so the decomposer must
  * leave such a cmp for the whole-circuit MC sampler (which couples the
  * selector across all its uses via the per-iteration @c bool_cache_).
- * Categorical-form mixtures carry no single Bernoulli selector and are
- * skipped. */
+ * The block of a categorical-form mixture (its key and alternatives) plays
+ * the same role: the alternatives can be used elsewhere, for one by the
+ * comparisons @c runCategoricalCmpResolver has resolved to them. */
 void collect_cmp_mixture_selectors(const GenericCircuit &gc, gate_t cmp_gate,
                                    std::unordered_set<gate_t> &sels)
 {
@@ -1672,8 +1680,12 @@ void collect_cmp_mixture_selectors(const GenericCircuit &gc, gate_t cmp_gate,
       continue;
     }
     if (t == gate_mixture) {
-      if (gc.isCategoricalMixture(g)) continue;
       const auto &mw = gc.getWires(g);
+      if (gc.isCategoricalMixture(g)) {
+        /* The key and the alternatives of the block */
+        sels.insert(mw.begin(), mw.end());
+        continue;
+      }
       if (mw.size() == 3) {
         sels.insert(mw[0]);
         stk.push(mw[1]);
@@ -1721,17 +1733,6 @@ bool is_analytic_singleton_cmp(const GenericCircuit &gc, gate_t cmp_gate)
    * distribution kind via the closed-form CDF. */
   if ((t0 == gate_rv && t1 == gate_value) ||
       (t0 == gate_value && t1 == gate_rv))
-    return true;
-
-  /* Categorical-form mixture cmp constant: AnalyticEvaluator's
-   * @c categoricalDecide computes the exact mass sum over the
-   * mulinputs satisfying the predicate, so the decomposer should not
-   * pre-empt with per-cmp MC.  Also picks up the
-   * @c try_categorical_mixture_lift output (a constant scaled / offset
-   * categorical), keeping the analytical path end-to-end for
-   * <tt>c · X cmp k</tt> shapes over categorical RVs. */
-  if ((gc.isCategoricalMixture(wires[0]) && t1 == gate_value) ||
-      (gc.isCategoricalMixture(wires[1]) && t0 == gate_value))
     return true;
 
   /* X cmp Y, two distinct bare RVs: AnalyticEvaluator's @c rvVsRvDecide
@@ -2226,7 +2227,7 @@ bool inline_analytic_pivot_joint_table(GenericCircuit &gc,
 
 }  // namespace
 
-unsigned runHybridDecomposer(GenericCircuit &gc, unsigned samples)
+unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
 {
   /* @c rv_mc_samples = 0 does NOT short-circuit the decomposer: the
    * monotone-shared-scalar fast path resolves a group of comparisons
@@ -2263,16 +2264,21 @@ unsigned runHybridDecomposer(GenericCircuit &gc, unsigned samples)
     collect_cmp_rv_footprint(gc, c, footprints[c]);
   }
 
-  /* Wire in-degree census over the whole circuit: indeg[g] is the number
-   * of parents that reference g anywhere.  Compared per group against the
+  /* Wire in-degree census over the circuit reachable from the root:
+   * indeg[g] is the number of parents that reference g anywhere there.  Compared per group against the
    * references seen WITHIN the group's own island, it tells whether a
    * mixture selector's Boolean sub-DAG is observed outside the group (a
    * coupling the island-local marginalisation cannot preserve). */
   std::unordered_map<gate_t, unsigned> indeg;
   {
-    for (std::size_t i = 0; i < nb; ++i)
-      for (gate_t c : gc.getWires(static_cast<gate_t>(i)))
-        ++indeg[c];
+    std::unordered_set<gate_t> reached;
+    std::stack<gate_t> stk;
+    stk.push(root);
+    while (!stk.empty()) {
+      const gate_t g = stk.top(); stk.pop();
+      if (!reached.insert(g).second) continue;
+      for (gate_t c : gc.getWires(g)) { ++indeg[c]; stk.push(c); }
+    }
   }
 
   /* Group cmps into connected components by base-RV footprint

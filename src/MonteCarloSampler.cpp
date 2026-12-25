@@ -190,10 +190,16 @@ private:
   /// kept across iterations.
   std::unordered_map<gate_t, std::vector<gate_t> > blocks_;
   bool blocks_read_ = false;
+  const std::vector<gate_t> &blockOf(gate_t key);
   /// Draw the block of alternative @p g in this world: at most one of its
   /// alternatives is true, none with the probability they leave.  Memoises
   /// the truth value of them all.
   void drawBlock(gate_t g);
+  /// Memoise that the block of @p key takes the outcome of index @p value
+  /// (none if empty) in this world.  The copies of an alternative made for a
+  /// scaled or shifted variable have the same key and index, and are the same
+  /// event.
+  void setBlock(gate_t key, std::optional<unsigned> value);
   std::unordered_map<gate_t, FixState> fix_state_;
 };
 
@@ -205,7 +211,7 @@ bool Sampler::conjunctionHolds(const std::vector<gate_t> &conj)
   return true;
 }
 
-void Sampler::drawBlock(gate_t g)
+const std::vector<gate_t> &Sampler::blockOf(gate_t key)
 {
   if(!blocks_read_) {
     for(std::size_t i = 0; i < gc_.getNbGates(); ++i) {
@@ -215,20 +221,33 @@ void Sampler::drawBlock(gate_t g)
     }
     blocks_read_ = true;
   }
+  return blocks_.at(key);
+}
 
+void Sampler::setBlock(gate_t key, std::optional<unsigned> value)
+{
+  for(const gate_t m : blockOf(key))
+    setBoolMemo(m, value && gc_.getInfos(m).first == *value);
+}
+
+void Sampler::drawBlock(gate_t g)
+{
   if(gc_.getWires(g).empty())
     throw CircuitException("gate_mulinput must have a key");
+  const gate_t key = gc_.getWires(g)[0];
 
   std::uniform_real_distribution<double> u(0.0, 1.0);
   const double r = u(rng_);
   double cum = 0.;
-  bool drawn = false;
-  for(const gate_t m : blocks_.at(gc_.getWires(g)[0])) {
+  std::unordered_set<unsigned> seen;
+  std::optional<unsigned> value;
+  for(const gate_t m : blockOf(key)) {
+    const unsigned v = gc_.getInfos(m).first;
+    if(!seen.insert(v).second) continue;
     cum += gc_.getProb(m);
-    const bool chosen = !drawn && r < cum;
-    setBoolMemo(m, chosen);
-    drawn = drawn || chosen;
+    if(r < cum) { value = v; break; }
   }
+  setBlock(key, value);
 }
 
 bool Sampler::fixUnknownHolds(gate_t sys, std::size_t target)
@@ -827,9 +846,8 @@ std::optional<double> Sampler::evalScalar(gate_t g)
           cum += gc_.getProb(wires[i]);
           if(r < cum) { chosen = i; break; }
         }
-        for(std::size_t i = 1; i < wires.size(); ++i) {
-          setBoolMemo(wires[i], i == chosen);
-        }
+        setBlock(wires[0],
+                 static_cast<unsigned>(gc_.getInfos(wires[chosen]).first));
         result = parseDoubleStrict(gc_.getExtra(wires[chosen]));
         break;
       }
