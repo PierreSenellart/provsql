@@ -111,6 +111,16 @@ transaction that rolls back leaves no trace, log rows included, whereas
 :sqlfunc:`undo` keeps the modification in the history and records its
 reversal.
 
+Privileges
+-----------
+
+Tracking works for all users who may modify a table, whether or not they
+own it. In ``update_provenance``, users only see their own statements, and
+only these can they :sqlfunc:`undo`; superusers see, and can undo, those of
+everyone. Undoing also requires the ``SELECT`` and ``UPDATE`` privileges on
+the tables that were modified: a table without them is left unchanged, with
+a warning.
+
 Limitations
 ------------
 

@@ -1,0 +1,65 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+who
+provsql_test_carol
+provsql_test_dave
+(2 rows)
+username|count
+provsql_test_carol|6
+provsql_test_dave|4
+(2 rows)
+username|query_type|query
+provsql_test_dave|INSERT|INSERT INTO ouu_t VALUES (4), (5);
+provsql_test_dave|DELETE|DELETE FROM ouu_t WHERE i = 5;
+(2 rows)
+ERROR:  permission denied for table update_provenance
+ERROR:  permission denied for table update_provenance
+ERROR:  permission denied for table update_provenance
+remove_provenance
+
+(1 row)
+i|count
+1|1
+4|1
+20|1
+(3 rows)
+undone
+t
+(1 row)
+remove_provenance
+
+(1 row)
+i|count
+1|1
+3|1
+4|1
+20|1
+(4 rows)
+get_prob
+0.5
+(1 row)
+not_found
+t
+(1 row)
+ouu_error
+<token> is not recorded in update_provenance
+(1 row)
+ouu_error
+<token> is not recorded in update_provenance
+(1 row)
+WARNING:  provenance of ouu_t left unchanged: this requires the SELECT and UPDATE privileges
+logged
+t
+(1 row)
+add_provenance
+
+(1 row)
+undone
+t
+(1 row)
+who
+provsql_test_carol
+(1 row)
+ERROR:  stamp_commit_time only applies to provsql.update_provenance

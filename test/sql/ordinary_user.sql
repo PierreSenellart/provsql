@@ -54,7 +54,40 @@ SELECT value, count(*) FROM ou_maintained GROUP BY value ORDER BY value;
 SELECT value, count(*) FROM ou_snapshot GROUP BY value ORDER BY value;
 SELECT who, op, count(*) FROM ou_log GROUP BY who, op ORDER BY op;
 GRANT SELECT, INSERT ON ou_t TO provsql_test_bob;
+
+-- So does what the type of a column defines
+CREATE TYPE ou_token AS (who text);
+CREATE FUNCTION ou_to_token(uuid) RETURNS ou_token LANGUAGE sql AS
+  $$ SELECT ROW(current_user::text)::provsql_test_user.ou_token $$;
+CREATE CAST (uuid AS ou_token) WITH FUNCTION ou_to_token(uuid) AS ASSIGNMENT;
+CREATE TABLE ou_odd(i int, provsql ou_token);
+CREATE TRIGGER ou_guard BEFORE INSERT ON ou_odd
+  FOR EACH ROW EXECUTE PROCEDURE provsql.provenance_guard();
+SET provsql.active = off;
+INSERT INTO ou_odd(i) VALUES (1);
+SELECT (provsql).who FROM ou_odd;
+RESET provsql.active;
 RESET ROLE;
+
+-- Not even a conversion that a superuser runs without knowing
+SET ROLE provsql_test_alice;
+CREATE TYPE ou_enum AS ENUM ('a');
+CREATE FUNCTION ou_to_json(ou_enum) RETURNS json LANGUAGE sql AS
+  $$ SELECT to_json(current_user::text) $$;
+CREATE CAST (ou_enum AS json) WITH FUNCTION ou_to_json(ou_enum);
+CREATE TABLE ou_enums(i int, e ou_enum);
+INSERT INTO ou_enums VALUES (1, 'a');
+SELECT add_provenance('ou_enums');
+RESET ROLE;
+CREATE TABLE ou_tokens AS SELECT provenance() AS token FROM ou_enums;
+SELECT remove_provenance('ou_tokens');
+SELECT row_data FROM ou_tokens, resolve_input(token);
+
+-- No function that runs as the owner of ProvSQL uses a schema where users may
+-- create objects
+SELECT proname FROM pg_proc
+WHERE pronamespace = 'provsql'::regnamespace AND prosecdef
+  AND (proconfig IS NULL OR proconfig::text ~ 'public');
 
 -- Another user
 SET ROLE provsql_test_bob;
@@ -65,7 +98,10 @@ SELECT set_table_info('ou_t'::regclass, 'bid');
 SELECT remove_table_info('ou_t'::regclass);
 SELECT set_ancestors('ou_t'::regclass);
 SELECT remove_ancestors('ou_t'::regclass);
-SELECT extend_mapping('ou_maintained'::regclass, 1, gate_one());
+SELECT extend_mapping('ou_maintained'::regclass, 'ou_t'::regclass, 1, gate_one());
+-- who cannot read all the tracked tables
+SELECT * FROM identify_token(gate_one());
+SELECT * FROM resolve_input(gate_one());
 -- who can read and extend the table, but not have its mappings maintained
 SELECT create_provenance_mapping('ou_copy', 'ou_t', 'i');
 SELECT count(*) FROM ou_copy;

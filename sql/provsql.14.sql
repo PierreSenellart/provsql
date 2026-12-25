@@ -37,6 +37,25 @@ CREATE TABLE update_provenance (
   xid xid8,
   tx_token uuid
 );
+-- The log holds the statements of all the users: each one sees their own.
+-- Superusers, and time_validity_view, which only shows the validity of a
+-- token, are not concerned.
+ALTER TABLE update_provenance ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own_statements ON update_provenance FOR SELECT
+  USING (username = current_user);
+GRANT SELECT ON update_provenance TO PUBLIC;
+
+/** @cond INTERNAL */
+/* The role that runs the current statement, whatever the rights of the function
+ * that asks. */
+CREATE OR REPLACE FUNCTION statement_user() RETURNS text AS
+$$
+  SELECT CASE pg_catalog.current_setting('role')
+           WHEN 'none' THEN session_user::text
+           ELSE pg_catalog.current_setting('role') END
+$$ LANGUAGE sql STABLE;
+/** @endcond */
+
 /**
  * @brief The update gate standing for the current transaction
  *
@@ -54,7 +73,7 @@ CREATE TABLE update_provenance (
  */
 CREATE OR REPLACE FUNCTION transaction_token()
 RETURNS uuid
-LANGUAGE plpgsql
+LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER
 AS $$
 DECLARE
   tok text;
@@ -82,13 +101,83 @@ BEGIN
   -- interval would intersect it into every one of them.
   INSERT INTO update_provenance(provsql, query, query_type, username, ts,
                                 valid_time, xid)
-  VALUES (new_tok, query_text, 'TRANSACTION', current_user,
+  VALUES (new_tok, query_text, 'TRANSACTION', statement_user(),
           CURRENT_TIMESTAMP, '{(,)}'::tstzmultirange,
           pg_current_xact_id());
 
   RETURN new_tok;
 END;
 $$;
+
+/** @cond INTERNAL */
+/* Log the statement being run, and return the gate that stands for it.  Users
+ * may call it, but can only log their own current statement or, if replaced is
+ * given, a replacement for one that they see in the log. */
+CREATE OR REPLACE FUNCTION record_statement(
+  type query_type_enum, replaced uuid DEFAULT NULL)
+RETURNS uuid
+LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER
+AS $$
+DECLARE
+  statement_token uuid := pg_catalog.gen_random_uuid();
+  query_text text;
+  validity tstzmultirange;
+BEGIN
+  IF replaced IS NULL THEN
+    SELECT query
+    INTO query_text
+    FROM pg_stat_activity
+    WHERE pid = pg_backend_pid();
+    validity := tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL));
+  ELSE
+    SELECT query, valid_time
+    INTO query_text, validity
+    FROM update_provenance
+    WHERE provsql = replaced
+      AND (username = statement_user()
+           OR (SELECT rolsuper FROM pg_roles WHERE rolname = statement_user()))
+    LIMIT 1;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION '% is not recorded in update_provenance', replaced;
+    END IF;
+  END IF;
+
+  PERFORM create_gate(statement_token, 'update');
+  INSERT INTO update_provenance (provsql, query, query_type, username, ts,
+                                 valid_time, xid, tx_token)
+  VALUES (statement_token, query_text, type, statement_user(),
+          CURRENT_TIMESTAMP, validity, pg_current_xact_id(),
+          transaction_token());
+
+  RETURN statement_token;
+END;
+$$;
+
+/* Replace a token by another in a table, as the owner of the table; the caller
+ * must have the SELECT and UPDATE privileges. */
+CREATE OR REPLACE FUNCTION rewrite_provenance(
+  rel oid, old_token uuid, new_token uuid)
+  RETURNS void AS
+  'provsql','rewrite_provenance' LANGUAGE C STRICT;
+
+/* Whether undo and replace_update can rewrite the provenance of a table.  They
+ * pass over the tables of other users, but warn if the current one may have
+ * modified the table without the rights that this requires. */
+CREATE OR REPLACE FUNCTION can_rewrite_provenance(rel regclass)
+RETURNS boolean
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF has_table_privilege(rel, 'SELECT') AND has_table_privilege(rel, 'UPDATE') THEN
+    RETURN true;
+  END IF;
+  IF has_table_privilege(rel, 'INSERT, UPDATE, DELETE') THEN
+    RAISE WARNING 'provenance of % left unchanged: this requires the SELECT and UPDATE privileges', rel;
+  END IF;
+  RETURN false;
+END;
+$$;
+/** @endcond */
 
 /**
  * @brief Deferred trigger stamping a log row with its commit time
@@ -107,6 +196,10 @@ $$
 DECLARE
   now_ts timestamptz := clock_timestamp();
 BEGIN
+  -- Has the rights to write the log: must not serve as a trigger elsewhere.
+  IF TG_RELID <> 'provsql.update_provenance'::regclass THEN
+    RAISE EXCEPTION 'stamp_commit_time only applies to provsql.update_provenance';
+  END IF;
   UPDATE update_provenance
      SET ts = now_ts,
          valid_time = CASE WHEN query_type IN ('TRANSACTION', 'REPLACE')
@@ -115,7 +208,7 @@ BEGIN
    WHERE provsql = NEW.provsql;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
 
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger
@@ -174,9 +267,14 @@ $$ LANGUAGE plpgsql;
  * Overrides the common version; documented via delete_statement_trigger in provsql.common.sql. */
 CREATE OR REPLACE FUNCTION delete_statement_trigger()
   RETURNS TRIGGER AS
+  'provsql','delete_statement_trigger' LANGUAGE C;
+
+/* What delete_statement_trigger does, once it has taken the rights of the owner
+ * of the table, whoever modifies it. */
+CREATE OR REPLACE FUNCTION delete_statement_trigger_body()
+  RETURNS TRIGGER AS
 $$
 DECLARE
-  query_text TEXT;
   delete_token UUID;
   old_token UUID;
   new_token UUID;
@@ -188,22 +286,8 @@ BEGIN
   IF enable_trigger = 'f' THEN
     RETURN NULL;
   END IF;
-  delete_token := pg_catalog.gen_random_uuid();
-
-  PERFORM create_gate(delete_token, 'update');
-
-  SELECT query
-  INTO query_text
-  FROM pg_stat_activity
-  WHERE pid = pg_backend_pid();
-
+  delete_token := record_statement('DELETE');
   tx_token := transaction_token();
-
-  INSERT INTO update_provenance (provsql, query, query_type, username, ts,
-                                 valid_time, xid, tx_token)
-  VALUES (delete_token, query_text, 'DELETE', current_user, CURRENT_TIMESTAMP,
-          tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL)),
-          pg_current_xact_id(), tx_token);
 
   -- The effect this statement has on a row names both the statement and
   -- the transaction it belongs to, so undo() can reverse either.
@@ -225,7 +309,7 @@ BEGIN
 
   RETURN NULL;
 END
-$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp;
 /** @endcond */
 
 /**
@@ -236,9 +320,15 @@ $$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
  */
 CREATE OR REPLACE FUNCTION insert_statement_trigger()
   RETURNS TRIGGER AS
+  'provsql','insert_statement_trigger' LANGUAGE C;
+
+/** @cond INTERNAL */
+/* What insert_statement_trigger does, once it has taken the rights of the owner
+ * of the table, whoever modifies it. */
+CREATE OR REPLACE FUNCTION insert_statement_trigger_body()
+  RETURNS TRIGGER AS
 $$
 DECLARE
-  query_text TEXT;
   insert_token UUID;
   old_token UUID;
   new_token UUID;
@@ -251,22 +341,8 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  insert_token := pg_catalog.gen_random_uuid();
-
-  PERFORM create_gate(insert_token, 'update');
-
-  SELECT query
-  INTO query_text
-  FROM pg_stat_activity
-  WHERE pid = pg_backend_pid();
-
+  insert_token := record_statement('INSERT');
   tx_token := transaction_token();
-
-  INSERT INTO update_provenance (provsql, query, query_type, username, ts,
-                                 valid_time, xid, tx_token)
-  VALUES (insert_token, query_text, 'INSERT', current_user, CURRENT_TIMESTAMP,
-          tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL)),
-          pg_current_xact_id(), tx_token);
 
   -- The effect this statement has on a row names both the statement and
   -- the transaction it belongs to, so undo() can reverse either.
@@ -283,7 +359,8 @@ BEGIN
 
   RETURN NULL;
 END
-$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp;
+/** @endcond */
 
 /**
  * @brief Trigger function for UPDATE statement provenance tracking
@@ -293,9 +370,15 @@ $$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
  */
 CREATE OR REPLACE FUNCTION update_statement_trigger()
   RETURNS TRIGGER AS
+  'provsql','update_statement_trigger' LANGUAGE C;
+
+/** @cond INTERNAL */
+/* What update_statement_trigger does, once it has taken the rights of the owner
+ * of the table, whoever modifies it. */
+CREATE OR REPLACE FUNCTION update_statement_trigger_body()
+  RETURNS TRIGGER AS
 $$
 DECLARE
-  query_text TEXT;
   update_token UUID;
   old_token UUID;
   new_token UUID;
@@ -307,22 +390,8 @@ BEGIN
   IF enable_trigger = 'f' THEN
     RETURN NULL;
   END IF;
-  update_token := pg_catalog.gen_random_uuid();
-
-  PERFORM create_gate(update_token, 'update');
-
-  SELECT query
-  INTO query_text
-  FROM pg_stat_activity
-  WHERE pid = pg_backend_pid();
-
+  update_token := record_statement('UPDATE');
   tx_token := transaction_token();
-
-  INSERT INTO update_provenance (provsql, query, query_type, username, ts,
-                                 valid_time, xid, tx_token)
-  VALUES (update_token, query_text, 'UPDATE', current_user, CURRENT_TIMESTAMP,
-          tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL)),
-          pg_current_xact_id(), tx_token);
 
   -- The effect this statement has on a row names both the statement and
   -- the transaction it belongs to, so undo() can reverse either.
@@ -354,7 +423,8 @@ BEGIN
 
   RETURN NULL;
 END
-$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp;
+/** @endcond */
 
 
 /** @} */
@@ -635,6 +705,9 @@ $$;
  * to apply monus with respect to the given update token, effectively
  * undoing the operation.
  *
+ * Users can undo their own operations, the ones they see in
+ * update_provenance; superusers, any.
+ *
  * @param c UUID of the update operation to undo (from update_provenance)
  */
 CREATE OR REPLACE FUNCTION undo(
@@ -644,7 +717,6 @@ RETURNS uuid
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  undo_query text;
   undone_query text;
   undo_token uuid;
   schema_rec RECORD;
@@ -666,25 +738,7 @@ BEGIN
     RETURN c;
   END IF;
 
-  SELECT query
-  INTO undo_query
-  FROM pg_stat_activity
-  WHERE pid = pg_backend_pid();
-
-  undo_token := pg_catalog.gen_random_uuid();
-  PERFORM create_gate(undo_token, 'update');
-  INSERT INTO update_provenance(provsql, query, query_type, username, ts,
-                                valid_time, xid, tx_token)
-  VALUES (
-    undo_token,
-    undo_query,
-    'UNDO',
-    current_user,
-    CURRENT_TIMESTAMP,
-    tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL)),
-    pg_current_xact_id(),
-    transaction_token()
-  );
+  undo_token := record_statement('UNDO');
 
   -- Off for the rewriting below, then back to what it was, for this
   -- transaction only: a session-level change would outlive it.
@@ -705,14 +759,16 @@ BEGIN
           AND table_name = table_rec.tname
           AND table_name <> 'update_provenance'
           AND column_name = 'provsql'
-      ) THEN
+          AND data_type = 'uuid'
+      ) AND can_rewrite_provenance(
+              format('%I.%I', schema_rec.nspname, table_rec.tname)::regclass) THEN
         FOR row_rec IN
           EXECUTE format('SELECT provsql AS x FROM %I.%I', schema_rec.nspname, table_rec.tname)
         LOOP
           new_x := replace_the_circuit(row_rec.x, c, undo_token);
-          EXECUTE format('UPDATE %I.%I SET provsql = $1 WHERE provsql = $2',
-                         schema_rec.nspname, table_rec.tname)
-          USING new_x, row_rec.x;
+          PERFORM rewrite_provenance(
+            format('%I.%I', schema_rec.nspname, table_rec.tname)::regclass,
+            row_rec.x, new_x);
         END LOOP;
       END IF;
     END LOOP;
@@ -850,7 +906,6 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
   new_token uuid;
-  old_row RECORD;
   schema_rec RECORD;
   table_rec RECORD;
   row_rec RECORD;
@@ -865,23 +920,10 @@ BEGIN
       USING HINT = 'Use provsql.replace_input() for a tuple''s own input gate.';
   END IF;
 
-  SELECT * INTO old_row FROM update_provenance WHERE provsql = old LIMIT 1;
-  IF old_row IS NULL THEN
-    RAISE EXCEPTION 'replace_update: % is not recorded in update_provenance', old;
-  END IF;
-
-  new_token := pg_catalog.gen_random_uuid();
-  PERFORM create_gate(new_token, 'update');
+  -- The modification keeps its time: only its probability changes, and the
+  -- rows will carry the new gate in place of the old one.
+  new_token := record_statement('REPLACE', old);
   PERFORM set_prob(new_token, p);
-
-  INSERT INTO update_provenance(provsql, query, query_type, username, ts,
-                                valid_time, xid, tx_token)
-  VALUES (new_token, old_row.query, 'REPLACE', current_user,
-          CURRENT_TIMESTAMP,
-          -- The modification keeps its time: only its probability changes,
-          -- and the rows will carry the new gate in place of the old one.
-          old_row.valid_time,
-          pg_current_xact_id(), transaction_token());
 
   -- Off for the rewriting below, then back to what it was, for this
   -- transaction only: a session-level change would outlive it.
@@ -902,15 +944,17 @@ BEGIN
           AND table_name = table_rec.tname
           AND table_name <> 'update_provenance'
           AND column_name = 'provsql'
-      ) THEN
+          AND data_type = 'uuid'
+      ) AND can_rewrite_provenance(
+              format('%I.%I', schema_rec.nspname, table_rec.tname)::regclass) THEN
         FOR row_rec IN
           EXECUTE format('SELECT provsql AS x FROM %I.%I', schema_rec.nspname, table_rec.tname)
         LOOP
           new_x := substitute_gate(row_rec.x, old, new_token);
           IF new_x <> row_rec.x THEN
-            EXECUTE format('UPDATE %I.%I SET provsql = $1 WHERE provsql = $2',
-                           schema_rec.nspname, table_rec.tname)
-            USING new_x, row_rec.x;
+            PERFORM rewrite_provenance(
+              format('%I.%I', schema_rec.nspname, table_rec.tname)::regclass,
+              row_rec.x, new_x);
           END IF;
         END LOOP;
       END IF;
@@ -929,6 +973,7 @@ $$;
 -- maintained mapping table -- see create_provenance_mapping(maintained)).
 CREATE VIEW provsql.time_validity_view AS
   SELECT valid_time AS value, provsql AS provenance FROM provsql.update_provenance;
+GRANT SELECT ON provsql.time_validity_view TO PUBLIC;
 
 /** @} */
 

@@ -3,31 +3,46 @@
  * @brief Running SQL with the rights of another role, for ordinary users.
  *
  * ProvSQL keeps metadata in tables of its own schema, which ordinary users
- * cannot write, and maintains provenance mappings, which are tables of the
- * users.  Neither must be done by a @c SECURITY @c DEFINER function in SQL
- * that touches the tables of users: the triggers these define would run with
- * the rights of the owner of the extension, a superuser.  Hence two rules,
- * which this file implements:
+ * cannot write, and has triggers that modify tables of the users: those it
+ * tracks, and their provenance mappings.  None of the code that handles these
+ * may run with the rights of the owner of the extension, a superuser: it would
+ * run what users define (triggers, casts, operators) with them.  Hence the
+ * rules that this file implements:
  *
  * - the metadata is written by fixed statements, run as the owner of the
  *   extension (@c provsql_run_as_owner), once the function that asks for it
  *   has checked the rights of its caller (@c provsql_check_owner);
+ * - the triggers on a tracked table run with the rights of the owner of the
+ *   table, as those of a foreign key do, whoever modifies it;
  * - a mapping is extended with the rights of the owner of the mapping.
  */
 #include "postgres.h"
 
+#include "access/genam.h"
 #include "access/htup_details.h"
+#include "access/skey.h"
+#if PG_VERSION_NUM >= 120000
+#include "access/table.h"
+#else
+#include "access/heapam.h"
+#define table_open(r, l)  heap_open((r), (l))
+#define table_close(r, l) heap_close((r), (l))
+#endif
 #include "catalog/namespace.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
+#include "commands/trigger.h"
 #include "executor/spi.h"
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "parser/parse_func.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/rel.h"
 #include "utils/syscache.h"
 
 #include "provsql_utils.h"
@@ -39,10 +54,12 @@
  * On error, PostgreSQL restores the user and the settings along with the
  * (sub)transaction.
  *
- * @return The SPI result code, always that of a success.
+ * @param result  If non-null, receives the value that @p sql, a query, returns:
+ *                a single one, of a type passed by reference; 0 if NULL.
  */
-static int run_as(Oid userid, const char *search_path, const char *sql,
-                  int nargs, Oid *argtypes, Datum *values, const char *nulls)
+static void run_as(Oid userid, const char *search_path, const char *sql,
+                   int nargs, Oid *argtypes, Datum *values, const char *nulls,
+                   Datum *result)
 {
   Oid save_userid;
   int save_sec_context;
@@ -61,11 +78,17 @@ static int run_as(Oid userid, const char *search_path, const char *sql,
   rc = SPI_execute_with_args(sql, nargs, argtypes, values, nulls, false, 0);
   if(rc < 0)
     provsql_error("Cannot execute '%s' (SPI code %d)", sql, rc);
+  if(result != NULL) {
+    bool isnull = true;
+    if(SPI_processed == 1)
+      *result = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1,
+                              &isnull);
+    *result = isnull ? (Datum) 0 : SPI_datumTransfer(*result, false, -1);
+  }
   SPI_finish();
 
   AtEOXact_GUC(true, save_nestlevel);
   SetUserIdAndSecContext(save_userid, save_sec_context);
-  return rc;
 }
 
 void provsql_run_as_owner(const char *sql, int nargs, Oid *argtypes,
@@ -80,7 +103,8 @@ void provsql_run_as_owner(const char *sql, int nargs, Oid *argtypes,
   owner = ((Form_pg_namespace) GETSTRUCT(tup))->nspowner;
   ReleaseSysCache(tup);
 
-  run_as(owner, "pg_catalog, pg_temp", sql, nargs, argtypes, values, NULL);
+  run_as(owner, "pg_catalog, pg_temp", sql, nargs, argtypes, values, NULL,
+         NULL);
 }
 
 /** @brief Whether the current user owns the existing relation @p relid. */
@@ -140,14 +164,46 @@ Datum register_provenance_mapping(PG_FUNCTION_ARGS)
 }
 
 /**
+ * @brief The table that @p mapping is registered as a mapping of, or
+ *        @c InvalidOid.
+ *
+ * Reads the index directly rather than through SPI, for it is called for each
+ * row that is inserted in the table.
+ */
+static Oid registered_source(Oid mapping)
+{
+  Oid         nsp = get_namespace_oid("provsql", false);
+  Oid         index = get_relname_relid("provenance_mapping_registry_pkey", nsp);
+  Relation    rel = table_open(
+    get_relname_relid("provenance_mapping_registry", nsp), AccessShareLock);
+  ScanKeyData skey;
+  SysScanDesc scan;
+  HeapTuple   tup;
+  Oid         source = InvalidOid;
+
+  /* Columns 1 and 2: mapping, source */
+  ScanKeyInit(&skey, 1, BTEqualStrategyNumber, F_OIDEQ,
+              ObjectIdGetDatum(mapping));
+  scan = systable_beginscan(rel, index, OidIsValid(index), NULL, 1, &skey);
+  if(HeapTupleIsValid(tup = systable_getnext(scan))) {
+    bool  isnull;
+    Datum d = heap_getattr(tup, 2, RelationGetDescr(rel), &isnull);
+    if(!isnull)
+      source = DatumGetObjectId(d);
+  }
+  systable_endscan(scan);
+  table_close(rel, AccessShareLock);
+  return source;
+}
+
+/**
  * @brief Run an @c INSERT into mapping @p mapping as its owner.
  *
  * @p format has a @c %s for each occurrence of the name of the mapping, at
- * most two.  Only the owner of the extension, which @c provenance_guard runs
- * as, may do so: a user has no business extending a mapping by hand but with
- * their own rights.
+ * most two.  The mapping must be registered as one of @p source, whose owner,
+ * which @c provenance_guard runs as, is the only one to do so.
  */
-static void insert_into_mapping(Oid mapping, const char *format,
+static void insert_into_mapping(Oid mapping, Oid source, const char *format,
                                 int nargs, Oid *argtypes, Datum *values,
                                 const char *nulls)
 {
@@ -155,10 +211,11 @@ static void insert_into_mapping(Oid mapping, const char *format,
   Oid       owner;
   char     *name, *sql;
 
-  if(!superuser())
+  provsql_check_owner(source, false);
+  if(registered_source(mapping) != source)
     ereport(ERROR,
             (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-             errmsg("permission denied to extend a provenance mapping")));
+             errmsg("not a registered provenance mapping of this table")));
 
   tup = SearchSysCache1(RELOID, ObjectIdGetDatum(mapping));
   if(!HeapTupleIsValid(tup))
@@ -171,26 +228,26 @@ static void insert_into_mapping(Oid mapping, const char *format,
 
   sql = psprintf(format, name, name);
   run_as(owner, "provsql, pg_temp, public", sql, nargs, argtypes, values,
-         nulls);
+         nulls, NULL);
 }
 
 PG_FUNCTION_INFO_V1(extend_mapping);
 /** @brief Add the (value, token) of a new row to a maintained mapping. */
 Datum extend_mapping(PG_FUNCTION_ARGS)
 {
-  Oid   argtypes[2] = { get_fn_expr_argtype(fcinfo->flinfo, 1), UUIDOID };
+  Oid   argtypes[2] = { get_fn_expr_argtype(fcinfo->flinfo, 2), UUIDOID };
   Datum values[2] = { (Datum) 0, (Datum) 0 };
   char  nulls[2] = { ' ', ' ' };
 
-  if(PG_ARGISNULL(0) || PG_ARGISNULL(2))
+  if(PG_ARGISNULL(0) || PG_ARGISNULL(1) || PG_ARGISNULL(3))
     provsql_error("Invalid NULL value passed to extend_mapping");
-  if(PG_ARGISNULL(1))
+  if(PG_ARGISNULL(2))
     nulls[0] = 'n';
   else
-    values[0] = PG_GETARG_DATUM(1);
-  values[1] = PG_GETARG_DATUM(2);
+    values[0] = PG_GETARG_DATUM(2);
+  values[1] = PG_GETARG_DATUM(3);
 
-  insert_into_mapping(PG_GETARG_OID(0),
+  insert_into_mapping(PG_GETARG_OID(0), PG_GETARG_OID(1),
                       "INSERT INTO %s(value, provenance) VALUES ($1, $2)",
                       2, argtypes, values, nulls);
   PG_RETURN_VOID();
@@ -203,11 +260,167 @@ Datum carry_mapping(PG_FUNCTION_ARGS)
   Oid   argtypes[2] = { UUIDOID, UUIDOID };
   Datum values[2];
 
-  values[0] = PG_GETARG_DATUM(1);
-  values[1] = PG_GETARG_DATUM(2);
-  insert_into_mapping(PG_GETARG_OID(0),
+  values[0] = PG_GETARG_DATUM(2);
+  values[1] = PG_GETARG_DATUM(3);
+  insert_into_mapping(PG_GETARG_OID(0), PG_GETARG_OID(1),
                       "INSERT INTO %s(value, provenance) "
                       "SELECT value, $2 FROM %s WHERE provenance = $1",
                       2, argtypes, values, NULL);
   PG_RETURN_VOID();
 }
+
+PG_FUNCTION_INFO_V1(rewrite_provenance);
+/**
+ * @brief Replace a token in the @c provsql column of a table, as the owner of
+ *        the table.
+ *
+ * @c undo and @c replace_update do so in all the tables that the user may
+ * modify, all of them for a superuser: the triggers on these must not run with
+ * the rights of that user, who did not choose the tables.
+ */
+Datum rewrite_provenance(PG_FUNCTION_ARGS)
+{
+  Oid       relid = PG_GETARG_OID(0);
+  Oid       argtypes[2] = { UUIDOID, UUIDOID };
+  Datum     values[2];
+  HeapTuple tup;
+  Oid       owner;
+  char     *name;
+
+  tup = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+  if(!HeapTupleIsValid(tup))
+    provsql_error("table with OID %u does not exist", relid);
+  owner = ((Form_pg_class) GETSTRUCT(tup))->relowner;
+  name = quote_qualified_identifier(
+    get_namespace_name(((Form_pg_class) GETSTRUCT(tup))->relnamespace),
+    NameStr(((Form_pg_class) GETSTRUCT(tup))->relname));
+  ReleaseSysCache(tup);
+
+  if(pg_class_aclcheck(relid, GetUserId(), ACL_SELECT) != ACLCHECK_OK
+     || pg_class_aclcheck(relid, GetUserId(), ACL_UPDATE) != ACLCHECK_OK)
+    ereport(ERROR,
+            (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+             errmsg("permission denied for table %s", name)));
+
+  values[0] = PG_GETARG_DATUM(1);
+  values[1] = PG_GETARG_DATUM(2);
+  run_as(owner, "provsql, pg_temp, public",
+         psprintf("UPDATE %s SET provsql = $2 WHERE provsql = $1", name),
+         2, argtypes, values, NULL, NULL);
+  PG_RETURN_VOID();
+}
+
+PG_FUNCTION_INFO_V1(table_rows_to_jsonb);
+/**
+ * @brief @c to_jsonb of the rows of a table that have a given token.
+ *
+ * The rows are read with the rights of the current user, and converted with
+ * those of the owner of the table, who chose the types of its columns: these
+ * may define their conversion.  NULL if there is no such row.
+ */
+Datum table_rows_to_jsonb(PG_FUNCTION_ARGS)
+{
+  Oid       relid = PG_GETARG_OID(0);
+  Oid       argtypes[1] = { UUIDOID };
+  Datum     values[1] = { PG_GETARG_DATUM(1) };
+  Datum     rows, result = (Datum) 0;
+  HeapTuple tup;
+  Oid       owner, array_type;
+  char     *name;
+  int       save_nestlevel;
+
+  tup = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+  if(!HeapTupleIsValid(tup))
+    ereport(ERROR,
+            (errcode(ERRCODE_UNDEFINED_TABLE),
+             errmsg("relation with OID %u does not exist", relid)));
+  owner = ((Form_pg_class) GETSTRUCT(tup))->relowner;
+  array_type = get_array_type(((Form_pg_class) GETSTRUCT(tup))->reltype);
+  name = quote_qualified_identifier(
+    get_namespace_name(((Form_pg_class) GETSTRUCT(tup))->relnamespace),
+    NameStr(((Form_pg_class) GETSTRUCT(tup))->relname));
+  ReleaseSysCache(tup);
+
+  /* The rows as they are, without the provenance of the query */
+  save_nestlevel = NewGUCNestLevel();
+  (void) set_config_option("provsql.active", "off", PGC_USERSET,
+                           PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+
+  run_as(GetUserId(), "provsql, pg_temp, public",
+         psprintf("SELECT pg_catalog.array_agg(t) FROM %s AS t "
+                  "WHERE t.provsql = $1", name),
+         1, argtypes, values, NULL, &rows);
+  if(rows != (Datum) 0) {
+    argtypes[0] = array_type;
+    values[0] = rows;
+    run_as(owner, "provsql, pg_temp, public",
+           "SELECT pg_catalog.array_agg(pg_catalog.to_jsonb(r)) "
+           "FROM pg_catalog.unnest($1) AS r",
+           1, argtypes, values, NULL, &result);
+  }
+
+  AtEOXact_GUC(true, save_nestlevel);
+
+  if(result == (Datum) 0)
+    PG_RETURN_NULL();
+  PG_RETURN_DATUM(result);
+}
+
+/**
+ * @brief Run trigger function @c provsql.<body> as the owner of the table that
+ *        the trigger is on.
+ */
+static Datum run_trigger_as_table_owner(FunctionCallInfo fcinfo,
+                                        const char *body)
+{
+  FmgrInfo *flinfo;
+  Oid       save_userid;
+  int       save_sec_context;
+  Datum     result;
+
+  if(!CALLED_AS_TRIGGER(fcinfo))
+    provsql_error("%s: not called as a trigger", body);
+
+  flinfo = (FmgrInfo *) fcinfo->flinfo->fn_extra;
+  if(flinfo == NULL) {
+    Oid funcid = LookupFuncName(
+      list_make2(makeString(pstrdup("provsql")), makeString(pstrdup(body))),
+      0, NULL, false);
+    flinfo = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(FmgrInfo));
+    fmgr_info_cxt(funcid, flinfo, fcinfo->flinfo->fn_mcxt);
+    fcinfo->flinfo->fn_extra = flinfo;
+  }
+
+  GetUserIdAndSecContext(&save_userid, &save_sec_context);
+  SetUserIdAndSecContext(
+    ((TriggerData *) fcinfo->context)->tg_relation->rd_rel->relowner,
+    save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+  {
+#if PG_VERSION_NUM >= 120000
+    LOCAL_FCINFO(call, 0);
+#else
+    FunctionCallInfoData call_data;
+    FunctionCallInfo call = &call_data;
+#endif
+    InitFunctionCallInfoData(*call, flinfo, 0, InvalidOid,
+                             fcinfo->context, fcinfo->resultinfo);
+    result = FunctionCallInvoke(call);
+    fcinfo->isnull = call->isnull;
+  }
+  SetUserIdAndSecContext(save_userid, save_sec_context);
+
+  return result;
+}
+
+/** @brief Define trigger function @p name, which runs @p name@c _body. */
+#define TABLE_OWNER_TRIGGER(name)                               \
+  PG_FUNCTION_INFO_V1(name);                                    \
+  Datum name(PG_FUNCTION_ARGS)                                  \
+  {                                                             \
+    return run_trigger_as_table_owner(fcinfo, #name "_body");   \
+  }
+
+TABLE_OWNER_TRIGGER(provenance_guard)
+TABLE_OWNER_TRIGGER(insert_statement_trigger)
+TABLE_OWNER_TRIGGER(update_statement_trigger)
+TABLE_OWNER_TRIGGER(delete_statement_trigger)

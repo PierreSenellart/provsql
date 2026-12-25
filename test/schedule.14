@@ -10,6 +10,9 @@ test: update_undo
 # One update gate per transaction, and undo() at that granularity
 test: transaction_token
 
+# Without superuser rights
+test: ordinary_user_updates
+
 # Temporal DB
 test: sr_temporal
 test: union_tstzintervals

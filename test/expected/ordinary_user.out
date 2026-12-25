@@ -50,6 +50,20 @@ who|op|count
 provsql_test_alice|ou_maintained|3
 provsql_test_alice|ou_snapshot|1
 (2 rows)
+who
+provsql_test_alice
+(1 row)
+add_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+row_data
+{"e": "provsql_test_alice", "i": 1}
+(1 row)
+proname
+(0 rows)
 add_provenance
 
 (1 row)
@@ -58,7 +72,12 @@ ERROR:  must be owner of table ou_t
 ERROR:  must be owner of table ou_t
 ERROR:  must be owner of table ou_t
 ERROR:  must be owner of table ou_t
-ERROR:  permission denied to extend a provenance mapping
+ERROR:  must be owner of table ou_t
+table_name|nb_columns
+|-1
+(1 row)
+relation|row_data
+(0 rows)
 create_provenance_mapping
 
 (1 row)

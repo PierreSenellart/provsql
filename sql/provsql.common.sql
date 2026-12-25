@@ -572,7 +572,7 @@ BEGIN
   RETURN result;
 END
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path=provsql,pg_temp,public
-   SECURITY DEFINER PARALLEL SAFE;
+   PARALLEL SAFE;
 
 /**
  * @brief Binary @c | : value-level conditioning, @c "target | evidence".
@@ -684,7 +684,7 @@ BEGIN
   RETURN provsql.evidence_as_observation(evidence);
 END
 $$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE
-   SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+   SET search_path=provsql,pg_temp,public;
 
 /**
  * @brief Prefix unary @c | : alias for @c given, @c "| evidence".
@@ -938,7 +938,7 @@ BEGIN
 
   RETURN NULL;
 END
-$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp;
 
 
 /**
@@ -1079,7 +1079,8 @@ CREATE OR REPLACE FUNCTION remove_ancestors(relid OID)
  */
 CREATE OR REPLACE FUNCTION migrate_table_info()
   RETURNS BIGINT AS
-  'provsql','migrate_table_info' LANGUAGE C SECURITY DEFINER;
+  'provsql','migrate_table_info' LANGUAGE C
+  SET search_path=pg_catalog,pg_temp SECURITY DEFINER;
 
 /**
  * @brief Read the base-relation ancestor set of a tracked relation.
@@ -1115,6 +1116,13 @@ CREATE OR REPLACE FUNCTION get_ancestors(relid OID)
  *     token to its replacement.
  */
 CREATE OR REPLACE FUNCTION provenance_guard()
+  RETURNS TRIGGER AS
+  'provsql','provenance_guard' LANGUAGE C;
+
+/** @cond INTERNAL */
+/* What provenance_guard does, once it has taken the rights of the owner of the
+ * table, whoever modifies it. */
+CREATE OR REPLACE FUNCTION provenance_guard_body()
   RETURNS TRIGGER AS $$
 DECLARE
   _m RECORD;
@@ -1133,10 +1141,8 @@ BEGIN
                   FROM provsql.provenance_mapping_registry
                  WHERE source = TG_RELID AND maintained
       LOOP
-        -- With the rights of the owner of the mapping, not with those of
-        -- this function: the mapping may have triggers.
-        EXECUTE format('SELECT provsql.extend_mapping(%s, ($1).%I, $2)',
-                       _m.mapping, _m.attribute)
+        EXECUTE format('SELECT provsql.extend_mapping(%s, %s, ($1).%I, $2)',
+                       _m.mapping, TG_RELID, _m.attribute)
           USING NEW, NEW.provsql;
       END LOOP;
     ELSE
@@ -1153,7 +1159,8 @@ BEGIN
         FOR _m IN SELECT mapping, attribute
                     FROM provsql.provenance_mapping_registry WHERE source = TG_RELID
         LOOP
-          PERFORM provsql.carry_mapping(_m.mapping, OLD.provsql, NEW.provsql);
+          PERFORM provsql.carry_mapping(_m.mapping, TG_RELID,
+                                        OLD.provsql, NEW.provsql);
         END LOOP;
       ELSE
         PERFORM provsql.set_table_info(TG_RELID, 'opaque');
@@ -1162,8 +1169,8 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp,public
-   SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path=provsql,pg_temp,public;
+/** @endcond */
 
 /**
  * @brief Enable provenance tracking on an existing table
@@ -1465,16 +1472,23 @@ CREATE OR REPLACE FUNCTION register_provenance_mapping(
   RETURNS void AS
   'provsql','register_provenance_mapping' LANGUAGE C STRICT;
 
-/* Add rows to a mapping, as its owner.  Called by provenance_guard, whose
- * rights they require. */
+/* Add rows to a mapping, as its owner.  Called by provenance_guard, as the
+ * owner of the source table. */
 CREATE OR REPLACE FUNCTION extend_mapping(
-  mapping oid, value anyelement, token uuid)
+  mapping oid, source oid, value anyelement, token uuid)
   RETURNS void AS
   'provsql','extend_mapping' LANGUAGE C;
 CREATE OR REPLACE FUNCTION carry_mapping(
-  mapping oid, old_token uuid, new_token uuid)
+  mapping oid, source oid, old_token uuid, new_token uuid)
   RETURNS void AS
   'provsql','carry_mapping' LANGUAGE C STRICT;
+
+/* to_jsonb() of the rows of table rel whose token is given, converted as the
+ * owner of the table: types may define their conversion.  For functions that
+ * read tables that their caller did not choose. */
+CREATE OR REPLACE FUNCTION table_rows_to_jsonb(rel oid, token uuid)
+  RETURNS jsonb[] AS
+  'provsql','table_rows_to_jsonb' LANGUAGE C STRICT;
 /** @endcond */
 
 /**
@@ -2164,7 +2178,6 @@ BEGIN
 END
 $$ LANGUAGE plpgsql
   SET search_path=provsql,pg_temp,public
-  SECURITY DEFINER
   IMMUTABLE
   PARALLEL SAFE
   STRICT;
@@ -2428,10 +2441,9 @@ BEGIN
   FOR t IN
     SELECT pg_namespace.nspname, relname, attrelid,
       (SELECT count(*) FROM pg_attribute a2 WHERE a2.attrelid=a1.attrelid AND attnum>0 AND atttypid<>0)-1 c
-    FROM pg_attribute a1 JOIN pg_type ON atttypid=pg_type.oid
-                        JOIN pg_class ON attrelid=pg_class.oid
+    FROM pg_attribute a1 JOIN pg_class ON attrelid=pg_class.oid
                         JOIN pg_namespace ON relnamespace=pg_namespace.oid
-    WHERE typname='uuid' AND relkind='r'
+    WHERE atttypid='pg_catalog.uuid'::regtype AND relkind='r'
                                      AND nspname<>'provsql'
                                      AND attname='provsql'
   LOOP
@@ -2440,13 +2452,15 @@ BEGIN
     -- catalog read and the query is skipped rather than failing the lookup;
     -- so is one another session holds exclusively (a DROP, an ALTER under
     -- way): waiting for it, while holding the tables read so far, could
-    -- deadlock with a statement dropping several of them.
+    -- deadlock with a statement dropping several of them.  So are the tables
+    -- that the user cannot read.
     BEGIN
       EXECUTE format('LOCK TABLE %I.%I IN ACCESS SHARE MODE NOWAIT',
                      t.nspname, t.relname);
       EXECUTE format('SELECT provsql FROM %I.%I WHERE provsql=%L LIMIT 1',
                      t.nspname, t.relname, token) INTO found;
-    EXCEPTION WHEN undefined_table OR undefined_column OR lock_not_available THEN
+    EXCEPTION WHEN undefined_table OR undefined_column
+                   OR lock_not_available OR insufficient_privilege THEN
       CONTINUE;
     END;
     IF found IS NOT NULL THEN
@@ -2699,39 +2713,33 @@ $$
 DECLARE
   t RECORD;
   rd  JSONB;
-  -- ProvSQL's rewriter unconditionally appends a provsql column to the
-  -- targetlist of any SELECT reading from a tracked relation; capture and
-  -- discard it here rather than disabling the rewriter for the whole call.
-  ign UUID;
 BEGIN
   FOR t IN
     SELECT c.oid::regclass AS regc, ns.nspname, c.relname
     FROM pg_attribute a
          JOIN pg_class c ON a.attrelid = c.oid
          JOIN pg_namespace ns ON c.relnamespace = ns.oid
-         JOIN pg_type ty ON a.atttypid = ty.oid
     WHERE a.attname = 'provsql'
-      AND ty.typname = 'uuid'
+      AND a.atttypid = 'pg_catalog.uuid'::regtype
       AND c.relkind = 'r'
       AND ns.nspname <> 'provsql'
       AND a.attnum > 0
   LOOP
     -- A table another session drops, removes the provenance of, or holds
-    -- exclusively is skipped (see identify_token).
+    -- exclusively is skipped, as well as one the user cannot read (see
+    -- identify_token).
     BEGIN
       EXECUTE format('LOCK TABLE %I.%I IN ACCESS SHARE MODE NOWAIT',
                      t.nspname, t.relname);
-      FOR rd, ign IN
-        EXECUTE format(
-          'SELECT to_jsonb(t) - ''provsql'', t.provsql FROM %I.%I AS t WHERE provsql = $1',
-          t.nspname, t.relname)
-        USING uuid
+      FOREACH rd IN ARRAY
+        coalesce(provsql.table_rows_to_jsonb(t.regc, uuid), '{}')
       LOOP
         relation := t.regc;
-        row_data := rd;
+        row_data := rd - 'provsql';
         RETURN NEXT;
       END LOOP;
-    EXCEPTION WHEN undefined_table OR undefined_column OR lock_not_available THEN
+    EXCEPTION WHEN undefined_table OR undefined_column
+                   OR lock_not_available OR insufficient_privilege THEN
       CONTINUE;
     END;
   END LOOP;
@@ -2805,7 +2813,7 @@ $$
 BEGIN
   RETURN agg_token_cast(aggtok)::uuid;
 END
-$$ LANGUAGE plpgsql STRICT SET search_path=provsql,pg_temp,public SECURITY DEFINER IMMUTABLE PARALLEL SAFE;
+$$ LANGUAGE plpgsql STRICT SET search_path=provsql,pg_temp,public IMMUTABLE PARALLEL SAFE;
 
 /** @brief Implicit PostgreSQL cast from agg_token to UUID (delegates to agg_token_uuid()) */
 CREATE CAST (agg_token AS UUID) WITH FUNCTION agg_token_uuid(agg_token) AS IMPLICIT;
@@ -3467,7 +3475,7 @@ BEGIN
   RETURN token;
 END
 $$ LANGUAGE plpgsql STRICT IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /**
  * @brief The SQL type of the value an @c agg_token carries.
@@ -3602,7 +3610,7 @@ BEGIN
   RETURN format('( %s , %s )', token::text, shown)::provsql.agg_token;
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 -- agg_token \<op\> agg_token --------------------------------------------
 /** @brief agg_token + agg_token (gate_arith PLUS). */
@@ -4020,7 +4028,7 @@ BEGIN
   RETURN agg_token_make(result, agg_token_value(a));
 END
 $$ LANGUAGE plpgsql IMMUTABLE SET search_path=provsql,pg_temp,public
-   SECURITY DEFINER PARALLEL SAFE;
+   PARALLEL SAFE;
 
 CREATE OPERATOR | (
   LEFTARG   = agg_token,
@@ -6640,7 +6648,7 @@ BEGIN
   RETURN (result)::random_variable;
 END
 $$ LANGUAGE plpgsql VOLATILE SET search_path=provsql,pg_temp,public
-   SECURITY DEFINER PARALLEL UNSAFE;
+   PARALLEL UNSAFE;
 
 CREATE OPERATOR | (
   LEFTARG   = random_variable,
@@ -6779,7 +6787,7 @@ BEGIN
                          provsql.get_extra(datum_gate)::double precision);
 END
 $$ LANGUAGE plpgsql VOLATILE
-   SET search_path=provsql,pg_temp,public SECURITY DEFINER PARALLEL UNSAFE;
+   SET search_path=provsql,pg_temp,public PARALLEL UNSAFE;
 
 /**
  * @brief Internal: bind an observed datum to a random-variable leaf --
@@ -6825,7 +6833,7 @@ BEGIN
   RETURN result;
 END
 $$ LANGUAGE plpgsql VOLATILE
-   SET search_path=provsql,pg_temp,public SECURITY DEFINER PARALLEL UNSAFE;
+   SET search_path=provsql,pg_temp,public PARALLEL UNSAFE;
 
 /**
  * @brief Conjunction state function for @c and_agg (evidence @c gate_times).
@@ -7001,7 +7009,7 @@ BEGIN
   END LOOP;
 END
 $$ LANGUAGE plpgsql VOLATILE
-   SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+   SET search_path=provsql,pg_temp,public;
 
 /**
  * @name Order statistics over random_variable
@@ -7633,7 +7641,7 @@ BEGIN
   END IF;
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief Population-variance gate @f$SXX/N - (SX/N)^2@f$ from the
  *  power-sum tokens. */
@@ -7704,7 +7712,7 @@ BEGIN
     rv_stat_covar_pop_token(t.n_tok, t.sx_tok, t.sy_tok, t.sxy_tok));
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief Final function for @c covar_samp(random_variable, random_variable):
  *  @f$(SXY - SX\,SY/N) / (N-1)@f$. */
@@ -7728,7 +7736,7 @@ BEGIN
         t.n_tok, (as_random(1::double precision))::uuid])]));
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief Final function for @c corr(random_variable, random_variable):
  *  @f$\mathrm{covar\_pop} / \sqrt{\max(v_x v_y, 0)}@f$ (a zero-variance
@@ -7754,7 +7762,7 @@ BEGIN
       rv_stat_sqrt_token(provenance_arith(1, ARRAY[vx, vy]))]));
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief Final function for @c stddev_pop(random_variable). */
 CREATE OR REPLACE FUNCTION stddev_pop_rv_ffunc(state uuid[])
@@ -7772,7 +7780,7 @@ BEGIN
       rv_stat_var_pop_token(t.n_tok, t.sx_tok, t.sxx_tok)));
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief Final function for @c stddev_samp(random_variable). */
 CREATE OR REPLACE FUNCTION stddev_samp_rv_ffunc(state uuid[])
@@ -7790,7 +7798,7 @@ BEGIN
       rv_stat_var_samp_token(t.n_tok, t.sx_tok, t.sxx_tok)));
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 CREATE AGGREGATE covar_pop(random_variable, random_variable) (
   SFUNC     = rv_stat2_sfunc,
@@ -7902,7 +7910,7 @@ BEGIN
   RETURN random_variable_make(token);
 END
 $$ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /** @brief State transition for the public ordered-set
  *  @c percentile_cont(float8) WITHIN GROUP (ORDER BY random_variable):
@@ -8525,7 +8533,7 @@ CREATE OR REPLACE FUNCTION expected(
   arguments text = NULL)
   RETURNS DOUBLE PRECISION AS $$
   SELECT moment(input, 1, prov, method, arguments);
-$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Internal: shared C entry point for variance / moment / central_moment.
@@ -8663,7 +8671,7 @@ BEGIN
   RETURN gate_one();
 END
 $$ LANGUAGE plpgsql STABLE STRICT PARALLEL SAFE
-  SET search_path=provsql,pg_temp,public SECURITY DEFINER;
+  SET search_path=provsql,pg_temp,public;
 
 /**
  * @brief Compute the raw moment E[X^k | prov] of an agg_token aggregate
@@ -9121,7 +9129,7 @@ BEGIN
 
   RETURN total;
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Compute the variance Var[X | prov] of a probabilistic scalar
@@ -9203,7 +9211,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Compute the raw moment E[X^k | prov] of a probabilistic scalar
@@ -9259,7 +9267,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Internal: rv-side quantile computation.
@@ -9331,7 +9339,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: quantile-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /**
  * @brief Internal: rv-side support computation
@@ -9513,7 +9521,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: support-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path=provsql;
 
 /**
  * @brief Compute the central moment E[(X - E[X|prov])^k | prov]
@@ -9608,7 +9616,7 @@ BEGIN
       USING ERRCODE = 'feature_not_supported',
             DETAIL = 'provsql-reason: moment-input-type; scope: gap';
 END
-$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql VOLATILE PARALLEL UNSAFE SET search_path=provsql;
 
 /** @brief C entry point behind @ref covariance (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_covariance(x uuid, y uuid, prov uuid)
@@ -9642,7 +9650,7 @@ CREATE OR REPLACE FUNCTION covariance(
   x random_variable, y random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_covariance((x)::uuid, (y)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Standard deviation σ(X) = √Var(X) of a random variable.
@@ -9661,7 +9669,7 @@ CREATE OR REPLACE FUNCTION stddev(
   x random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT sqrt(provsql.variance(x, prov));
-$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL UNSAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref correlation (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_correlation(x uuid, y uuid, prov uuid)
@@ -9687,7 +9695,7 @@ CREATE OR REPLACE FUNCTION correlation(
   x random_variable, y random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_correlation((x)::uuid, (y)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref entropy (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_entropy(token uuid, prov uuid)
@@ -9714,7 +9722,7 @@ CREATE OR REPLACE FUNCTION entropy(
   x random_variable, prov uuid DEFAULT gate_one())
   RETURNS double precision AS $$
   SELECT provsql.rv_entropy((x)::uuid, prov);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref kl (uuid-level binding). */
 CREATE OR REPLACE FUNCTION rv_kl(p uuid, q uuid)
@@ -9737,7 +9745,7 @@ CREATE OR REPLACE FUNCTION rv_kl(p uuid, q uuid)
 CREATE OR REPLACE FUNCTION kl(p random_variable, q random_variable)
   RETURNS double precision AS $$
   SELECT provsql.rv_kl((p)::uuid, (q)::uuid);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /** @brief C entry point behind @ref mutual_information (uuid-level
  *  binding). */
@@ -9761,7 +9769,7 @@ CREATE OR REPLACE FUNCTION mutual_information(
   x random_variable, y random_variable)
   RETURNS double precision AS $$
   SELECT provsql.rv_mutual_information((x)::uuid, (y)::uuid);
-$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql SECURITY DEFINER;
+$$ LANGUAGE sql PARALLEL SAFE VOLATILE SET search_path=provsql;
 
 /**
  * @brief Compute the Shapley value of an input variable
@@ -12797,6 +12805,8 @@ $$;
 GRANT USAGE ON SCHEMA provsql TO PUBLIC;
 -- What the evaluation of a probability reads
 GRANT SELECT ON tool_overrides, tools TO PUBLIC;
+-- What provenance_guard reads, as the owner of the table
+GRANT SELECT ON provenance_mapping_registry TO PUBLIC;
 
 SET search_path TO public;
 

@@ -125,6 +125,14 @@ when the application supplies ``NULL``) and three
    AFTER DELETE REFERENCING OLD TABLE AS OLD_TABLE
      EXECUTE PROCEDURE provsql.delete_statement_trigger();
 
+Whoever modifies the table, the triggers run with the rights of its owner,
+as those of a foreign key do: what is installed is a C function
+(:cfile:`privileges.c`), which takes these rights and calls the PL/pgSQL
+function that does the work, named ``..._body``.  They must not have the
+rights of the owner of the extension, a superuser, for the statements they
+run on the table call what its owner defined: other triggers, casts...
+Only the log is written with such rights, by ``record_statement``.
+
 Each trigger:
 
 1. Returns immediately if ``provsql.update_provenance`` is off.
@@ -168,11 +176,15 @@ The ``update_provenance`` Table
      provsql    uuid,                            -- the update gate's UUID
      query      text,                            -- the SQL text
      query_type query_type_enum,                 -- INSERT/UPDATE/DELETE/UNDO
-     username   text,                            -- current_user
+     username   text,                            -- who ran the statement
      ts         timestamp DEFAULT CURRENT_TIMESTAMP,
      valid_time tstzmultirange DEFAULT
        tstzmultirange(tstzrange(CURRENT_TIMESTAMP, NULL))
    );
+
+A row-level security policy shows users their own statements only.
+``time_validity_view``, which does not have their text, shows the validity
+of all tokens.
 
 The ``provsql`` column is the *primary key* in spirit: it links
 each row to the corresponding ``update`` gate in the circuit
@@ -210,7 +222,10 @@ circuit that references it.  :sqlfunc:`undo`:
 2. Walks every provenance-tracked table in every schema, and for
    each row in each table calls
    ``replace_the_circuit(row_token, op_token, u)`` to rewrite
-   the row's circuit.
+   the row's circuit.  The new token is stored by
+   ``rewrite_provenance``, with the rights of the owner of the table: a
+   superuser goes through the tables of everyone, whose triggers must not
+   get superuser rights.
 
 :sqlfunc:`replace_the_circuit` (also in ``sql/provsql.14.sql``) is a
 recursive PL/pgSQL function that walks a circuit and rebuilds it

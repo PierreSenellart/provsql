@@ -316,8 +316,11 @@ Ordinary users cannot write the table.  These functions, which check that
 their caller owns the relation, do so with fixed statements run as the owner
 of the extension (:cfile:`privileges.c`).  A ``SECURITY DEFINER`` function
 must not modify the tables of users instead, for the triggers they define
-would run with its rights: ``provenance_guard`` extends a provenance mapping
-with the rights of the owner of the mapping.
+would run with its rights: ``provenance_guard`` runs as the owner of the
+table, and extends a provenance mapping as the owner of the mapping.  The
+same care is due in functions that go through all tracked tables, even with
+the rights of their caller, who may be a superuser and did not choose these
+tables: see ``rewrite_provenance`` and ``table_rows_to_jsonb``.
 
 The planner hook reads the table, without SPI, through the backend-local
 caches :cfunc:`provsql_lookup_table_info` and
