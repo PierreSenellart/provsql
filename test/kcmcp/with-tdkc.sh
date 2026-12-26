@@ -55,4 +55,6 @@ else
   echo "with-tdkc.sh: $TDKC not executable; the KCMCP client tests will skip." >&2
 fi
 
-exec "$@"
+# Not exec: the shell must remain, for the cleanup above to run.
+"$@"
+exit $?
