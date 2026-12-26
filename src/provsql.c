@@ -33718,7 +33718,8 @@ static bool rewrite_verify_walker(Node *node, void *cx) {
     AttrNumber pos = 0;
     bool r;
 
-    foreach (lc, q->targetList) {
+    /* In an INSERT or an UPDATE, resno is the number of the column set. */
+    foreach (lc, q->commandType == CMD_SELECT ? q->targetList : NIL) {
       TargetEntry *te = (TargetEntry *)lfirst(lc);
       if (te->resno != ++pos) {
         rewrite_problem(ctx, psprintf("target entry %d has resno %d", pos,
