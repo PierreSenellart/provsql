@@ -37,6 +37,18 @@
  */
 #include "postgres.h"
 
+#include "access/genam.h"
+#include "access/htup_details.h"
+#if PG_VERSION_NUM >= 120000
+#include "access/relation.h"            /* relation_open */
+#else
+#include "access/heapam.h"              /* relation_open (PG <12) */
+#endif
+#include "access/stratnum.h"
+#include "catalog/pg_am.h"
+#include "catalog/pg_class.h"
+#include "catalog/pg_index.h"
+#include "catalog/pg_inherits.h"
 #include "lib/stringinfo.h"
 #include "nodes/bitmapset.h"
 #include "nodes/nodeFuncs.h"
@@ -50,6 +62,8 @@
 #endif
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/rel.h"
+#include "utils/relcache.h"
 
 #include "classify_query.h"
 #include "provsql_utils.h"
@@ -74,9 +88,10 @@ static const char *kind_label(provsql_table_kind k) {
  *        @c larg and @c rarg recursively satisfy the same predicate.
  *
  * ANSI-syntax inner joins (@c INNER @c JOIN, @c CROSS @c JOIN; PG
- * normalises both to @c JOIN_INNER) preserve TID per-row independence
- * because every output row corresponds to exactly one pair of source
- * rows -- the row's provenance is the AND of the two tokens.  Outer
+ * normalises both to @c JOIN_INNER) give rows whose
+ * provenance is the AND of the tokens of one pair of source rows; whether
+ * a source row is in several pairs is for @c join_repeats_no_tracked_row
+ * to check.  Outer
  * joins (@c LEFT / @c RIGHT / @c FULL) introduce NULL-padding rows
  * whose provenance is the negation of the inner-match disjunction, so
  * they break the per-row TID property and stay OPAQUE.  Semi / anti
@@ -135,6 +150,214 @@ static bool limit_is_rank_filter(const Query *q) {
 }
 
 /**
+ * @brief Collect the range-table indexes of the relations joined by a
+ *        fromlist entry that @c classify_fromlist_shape_ok accepts, and the
+ *        join conditions found on the way.
+ */
+static void collect_from_items(Node *n, List **items, List **quals) {
+  if (n == NULL)
+    return;
+  if (IsA(n, RangeTblRef)) {
+    *items = lappend_int(*items, ((RangeTblRef *) n)->rtindex);
+  } else if (IsA(n, JoinExpr)) {
+    JoinExpr *je = (JoinExpr *) n;
+    collect_from_items(je->larg, items, quals);
+    collect_from_items(je->rarg, items, quals);
+    if (je->quals != NULL)
+      *quals = lappend(*quals, je->quals);
+  }
+}
+
+/** @brief Append to @p out the conjuncts of the condition @p n. */
+static void collect_conjuncts(Node *n, List **out) {
+  ListCell *lc;
+
+  if (n == NULL)
+    return;
+  if (IsA(n, List)) {
+    foreach (lc, (List *) n)
+      collect_conjuncts((Node *) lfirst(lc), out);
+  } else if (IsA(n, BoolExpr) && ((BoolExpr *) n)->boolop == AND_EXPR) {
+    foreach (lc, ((BoolExpr *) n)->args)
+      collect_conjuncts((Node *) lfirst(lc), out);
+  } else {
+    *out = lappend(*out, n);
+  }
+}
+
+/**
+ * @brief Strip the relabelings of @p n, and follow a column of a join to the
+ *        column of the joined relation that it stands for.
+ */
+static Node *strip_to_joined_column(Query *q, Node *n) {
+  for (;;) {
+    while (n != NULL && IsA(n, RelabelType))
+      n = (Node *) ((RelabelType *) n)->arg;
+    if (n != NULL && IsA(n, Var)) {
+      Var *v = (Var *) n;
+      if (v->varlevelsup == 0 && v->varattno > 0
+          && (int) v->varno <= list_length(q->rtable)) {
+        RangeTblEntry *rte =
+          (RangeTblEntry *) list_nth(q->rtable, v->varno - 1);
+        if (rte->rtekind == RTE_JOIN
+            && v->varattno <= list_length(rte->joinaliasvars)) {
+          n = (Node *) list_nth(rte->joinaliasvars, v->varattno - 1);
+          continue;
+        }
+      }
+    }
+    return n;
+  }
+}
+
+/**
+ * @brief Whether one of the @p conjuncts equates column @p attno of the
+ *        relation @p rtindex with a constant or with a column of one of the
+ *        relations of @p known, by the equality of the index column given by
+ *        @p opfamily and @p collation.
+ */
+static bool column_is_fixed(Query *q, List *conjuncts, int rtindex,
+                            AttrNumber attno, Oid opfamily, Oid collation,
+                            Bitmapset *known) {
+  ListCell *lc;
+
+  foreach (lc, conjuncts) {
+    OpExpr *op = (OpExpr *) lfirst(lc);
+    int     side;
+
+    if (!IsA(op, OpExpr) || list_length(op->args) != 2
+        || get_op_opfamily_strategy(op->opno, opfamily)
+             != BTEqualStrategyNumber
+        || (OidIsValid(collation) && op->inputcollid != collation))
+      continue;
+    for (side = 0; side < 2; ++side) {
+      Node *key   = strip_to_joined_column(q, list_nth(op->args, side));
+      Node *other = strip_to_joined_column(q, list_nth(op->args, 1 - side));
+
+      if (key == NULL || other == NULL || !IsA(key, Var)
+          || ((Var *) key)->varlevelsup != 0
+          || (int) ((Var *) key)->varno != rtindex
+          || ((Var *) key)->varattno != attno)
+        continue;
+      if (IsA(other, Const)
+          || (IsA(other, Var) && ((Var *) other)->varlevelsup == 0
+              && bms_is_member(((Var *) other)->varno, known)))
+        return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @brief Whether at most one row of the relation @p rtindex of @p q joins
+ *        with given rows of the relations of @p known: the @p conjuncts fix
+ *        all the columns of one of its unique indexes.
+ */
+static bool at_most_one_match(Query *q, List *conjuncts, int rtindex,
+                              Bitmapset *known) {
+  RangeTblEntry *rte = (RangeTblEntry *) list_nth(q->rtable, rtindex - 1);
+  Relation       rel;
+  List          *indexes;
+  ListCell      *lc;
+  bool           found = false;
+
+  if (rte->rtekind != RTE_RELATION)
+    return false;
+  rel = relation_open(rte->relid, AccessShareLock);
+  /* The unique index of a parent table says nothing of its children; that
+   * of a partitioned table holds over all the partitions. */
+  if ((rel->rd_rel->relkind != RELKIND_RELATION
+       && rel->rd_rel->relkind != RELKIND_MATVIEW
+       && rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+      || (rel->rd_rel->relkind == RELKIND_RELATION && rte->inh
+          && has_subclass(rte->relid))) {
+    relation_close(rel, AccessShareLock);
+    return false;
+  }
+  indexes = RelationGetIndexList(rel);
+  foreach (lc, indexes) {
+    Relation      idx = index_open(lfirst_oid(lc), AccessShareLock);
+    Form_pg_index form = idx->rd_index;
+
+    if (idx->rd_rel->relam == BTREE_AM_OID
+        && form->indisunique && form->indimmediate && form->indisvalid
+        && heap_attisnull(idx->rd_indextuple, Anum_pg_index_indpred, NULL)) {
+      int i;
+      found = true;
+      /* An expression has attribute number 0, which no condition fixes. */
+      for (i = 0; found && i < form->indnkeyatts; ++i)
+        found = form->indkey.values[i] > 0
+                && column_is_fixed(q, conjuncts, rtindex,
+                                   form->indkey.values[i],
+                                   idx->rd_opfamily[i], idx->rd_indcollation[i],
+                                   known);
+    }
+    index_close(idx, AccessShareLock);
+    if (found)
+      break;
+  }
+  list_free(indexes);
+  relation_close(rel, AccessShareLock);
+  return found;
+}
+
+/**
+ * @brief Whether the join of @p q uses each row of the tracked relations at
+ *        most once.
+ *
+ * A row that joins with several rows gives its token to several rows of the
+ * result, which are then not independent (nor exclusive, for the rows of a
+ * block).  From each relation of @p tracked, all the other ones must
+ * therefore be reached through equalities on a unique key.
+ *
+ * @param q        the query, whose fromlist has an accepted shape
+ * @param tracked  range-table indexes of the relations, and of the
+ *                 subqueries, that have tracked sources
+ */
+static bool join_repeats_no_tracked_row(Query *q, Bitmapset *tracked) {
+  List     *items = NIL, *quals = NIL, *conjuncts = NIL;
+  ListCell *lc, *lc2;
+  bool      ok = true;
+
+  if (q->jointree == NULL || bms_is_empty(tracked))
+    return true;
+  foreach (lc, q->jointree->fromlist)
+    collect_from_items((Node *) lfirst(lc), &items, &quals);
+  if (list_length(items) < 2)
+    return true;
+  collect_conjuncts((Node *) quals, &conjuncts);
+  collect_conjuncts(q->jointree->quals, &conjuncts);
+
+  foreach (lc, items) {
+    Bitmapset *known;
+    bool       progress = true;
+
+    if (!bms_is_member(lfirst_int(lc), tracked))
+      continue;
+    known = bms_make_singleton(lfirst_int(lc));
+    while (progress) {
+      progress = false;
+      foreach (lc2, items) {
+        int rtindex = lfirst_int(lc2);
+        if (!bms_is_member(rtindex, known)
+            && at_most_one_match(q, conjuncts, rtindex, known)) {
+          known = bms_add_member(known, rtindex);
+          progress = true;
+        }
+      }
+    }
+    ok = bms_num_members(known) == list_length(items);
+    bms_free(known);
+    if (!ok)
+      break;
+  }
+  list_free(items);
+  list_free(quals);
+  list_free(conjuncts);
+  return ok;
+}
+
+/**
  * @brief Recursive walker shared by the top-level entry point and the
  *        @c RTE_SUBQUERY descent.
  *
@@ -153,7 +376,9 @@ static void classify_walk(Query                 *q,
                           bool                  *shape_ok,
                           int                   *n_meta,
                           Oid                   *sole_relid) {
-  ListCell *lc;
+  ListCell  *lc;
+  Bitmapset *tracked = NULL;
+  int        rtindex = 0;
 
   if (q == NULL || q->commandType != CMD_SELECT) {
     *shape_ok = false;
@@ -217,7 +442,9 @@ static void classify_walk(Query                 *q,
   foreach (lc, q->rtable) {
     RangeTblEntry      *rte = (RangeTblEntry *) lfirst(lc);
     ProvenanceTableInfo info;
+    int                 n_meta_before = *n_meta;
 
+    ++rtindex;
     if (rte->rtekind == RTE_RELATION) {
       if (provsql_lookup_table_info(rte->relid, &info)) {
         out->source_relids = lappend_oid(out->source_relids, rte->relid);
@@ -237,7 +464,13 @@ static void classify_walk(Query                 *q,
     } else {
       *shape_ok = false;
     }
+    if (*n_meta > n_meta_before)
+      tracked = bms_add_member(tracked, rtindex);
   }
+
+  if (*shape_ok && !join_repeats_no_tracked_row(q, tracked))
+    *shape_ok = false;
+  bms_free(tracked);
 }
 
 /**
@@ -278,6 +511,40 @@ static bool collect_union_all_legs(Node *node, Query *parent,
 }
 
 /**
+ * @brief Whether the registered ancestor sets of the tracked relations
+ *        @p relids are pairwise disjoint.
+ */
+static bool ancestors_disjoint(List *relids) {
+  Bitmapset *seen = NULL;
+  ListCell  *lc;
+  bool       disjoint = true;
+
+  foreach (lc, relids) {
+    Oid        relid = lfirst_oid(lc);
+    Oid        anc[PROVSQL_TABLE_INFO_MAX_ANCESTORS];
+    uint16     anc_n, i;
+    Bitmapset *own = NULL;
+
+    if (!provsql_lookup_ancestry(relid, &anc_n, anc)) {
+      /* Defensive : add_provenance / repair_key seed {self} eagerly,
+       * so a tracked relation should always have a non-empty
+       * registry entry.  If somehow missing, fall back to {self}
+       * (matches the safe-query rewriter's same fallback). */
+      anc[0] = relid;
+      anc_n  = 1;
+    }
+    for (i = 0; i < anc_n; ++i)
+      own = bms_add_member(own, (int) anc[i]);
+    disjoint = !bms_overlap(seen, own);
+    seen = bms_join(seen, own);
+    if (!disjoint)
+      break;
+  }
+  bms_free(seen);
+  return disjoint;
+}
+
+/**
  * @brief Promote a fully-UNION-ALL @c Query to TID when each leg
  *        classifies as TID and the leg source-relid sets are
  *        pairwise disjoint.
@@ -290,11 +557,8 @@ static bool collect_union_all_legs(Node *node, Query *parent,
  * that appears in two legs are not disjoint, so the multiset
  * union no longer satisfies the TID property).
  *
- * Pairwise disjointness is checked at the relid level only.  A
- * future correlation registry will refine this by also rejecting
- * legs whose base ancestors overlap (e.g. two views sharing the
- * same underlying TID table), which the syntactic check cannot
- * detect.
+ * The registered ancestors of the sources are checked too: two tables
+ * derived from the same tracked one share its tokens.
  *
  * BID legs are deliberately not promoted, even when every leg is
  * BID with the same block-key column projected at the same target-
@@ -350,6 +614,11 @@ static bool try_classify_union_all(Query *q,
   }
   list_free(legs);
 
+  if (!ancestors_disjoint(seen)) {
+    list_free(seen);
+    return false;
+  }
+
   out->kind          = PROVSQL_TABLE_TID;
   out->source_relids = seen;
   return true;
@@ -376,52 +645,17 @@ static bool try_classify_union_all(Query *q,
  */
 static bool try_classify_multi_source_tid(ProvSQLClassification *out) {
   ListCell *lc;
-  int       i, j, n;
-  uint16   *anc_n;
-  Oid     (*anc)[PROVSQL_TABLE_INFO_MAX_ANCESTORS];
 
-  n = list_length(out->source_relids);
-  if (n < 2)
+  if (list_length(out->source_relids) < 2)
     return false;
-
-  anc_n = palloc0(n * sizeof(uint16));
-  anc   = palloc(n * sizeof(*anc));
-
-  i = 0;
   foreach (lc, out->source_relids) {
-    Oid                 relid = lfirst_oid(lc);
     ProvenanceTableInfo info;
-    if (!provsql_lookup_table_info(relid, &info)
-        || info.kind != PROVSQL_TABLE_TID) {
-      pfree(anc);
-      pfree(anc_n);
+    if (!provsql_lookup_table_info(lfirst_oid(lc), &info)
+        || info.kind != PROVSQL_TABLE_TID)
       return false;
-    }
-    if (!provsql_lookup_ancestry(relid, &anc_n[i], anc[i])) {
-      /* Defensive : add_provenance / repair_key seed {self} eagerly,
-       * so a tracked relation should always have a non-empty
-       * registry entry.  If somehow missing, fall back to {self}
-       * (matches the safe-query rewriter's same fallback). */
-      anc[i][0] = relid;
-      anc_n[i]  = 1;
-    }
-    i++;
   }
-
-  for (i = 0; i < n; i++)
-    for (j = i + 1; j < n; j++) {
-      uint16 a, b;
-      for (a = 0; a < anc_n[i]; a++)
-        for (b = 0; b < anc_n[j]; b++)
-          if (anc[i][a] == anc[j][b]) {
-            pfree(anc);
-            pfree(anc_n);
-            return false;
-          }
-    }
-
-  pfree(anc);
-  pfree(anc_n);
+  if (!ancestors_disjoint(out->source_relids))
+    return false;
   out->kind = PROVSQL_TABLE_TID;
   return true;
 }

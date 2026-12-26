@@ -306,10 +306,13 @@ DROP TABLE cq_off2;
 -- ---------------------------------------------------------------
 -- Multi-source TID promotion (independent-TID join inference).
 -- The classifier no longer collapses n_meta>=2 to OPAQUE: when
--- every tracked source is TID and the registered ancestor sets are
--- pairwise disjoint, the result is promoted to TID with the
--- cumulative source list.
+-- every tracked source is TID, the registered ancestor sets are
+-- pairwise disjoint, and the join is on unique keys (so that no source
+-- row is in several rows of the result), the result is promoted to TID
+-- with the cumulative source list.
 -- ---------------------------------------------------------------
+ALTER TABLE cq_tid ADD PRIMARY KEY (id);
+ALTER TABLE cq_tid2 ADD PRIMARY KEY (n);
 SET provsql.classify_top_level = on;
 
 -- (29) Two-atom TID join over disjoint base relations.  Was OPAQUE
@@ -322,7 +325,7 @@ SELECT id FROM cq_r29 ORDER BY id;
 -- (30) Three-atom TID join over disjoint base relations.  Still
 --      TID under the conservative promotion (pairwise-disjoint
 --      ancestor sets).
-CREATE TABLE cq_tid3 (k int);
+CREATE TABLE cq_tid3 (k int PRIMARY KEY);
 INSERT INTO cq_tid3 VALUES (1), (2);
 SELECT add_provenance('cq_tid3');
 CREATE TEMP TABLE cq_r30 AS
@@ -345,6 +348,8 @@ CREATE TABLE cq_derived_a AS
   SELECT id, provsql FROM cq_tid;
 CREATE TABLE cq_derived_b AS
   SELECT n AS id, provsql FROM cq_tid2;
+ALTER TABLE cq_derived_a ADD PRIMARY KEY (id);
+ALTER TABLE cq_derived_b ADD PRIMARY KEY (id);
 CREATE TEMP TABLE cq_r32 AS
   SELECT a.id FROM cq_derived_a a, cq_derived_b b WHERE a.id = b.id;
 SELECT remove_provenance('cq_r32');
@@ -368,7 +373,9 @@ CREATE TEMP TABLE cq_r34 AS
 SELECT remove_provenance('cq_r34');
 SELECT id FROM cq_r34 ORDER BY id;
 
--- (35) CROSS JOIN syntax (also JOIN_INNER in PG) : same behaviour.
+-- (35) CROSS JOIN syntax (also JOIN_INNER in PG) : the shape is
+--      accepted, but each row of a source is in several rows of the
+--      result, so OPAQUE.
 CREATE TEMP TABLE cq_r35 AS
   SELECT a.id FROM cq_tid a CROSS JOIN cq_tid2 b;
 SELECT remove_provenance('cq_r35');
@@ -441,6 +448,64 @@ CREATE TEMP TABLE cq_r43 AS
   SELECT k, count(*) AS c FROM cq_bid GROUP BY k;
 SELECT remove_provenance('cq_r43');
 SELECT k, c FROM cq_r43 ORDER BY k;
+
+-- ---------------------------------------------------------------
+-- Joins that repeat the token of a source row.  Two rows of the result
+-- that share a token are neither independent nor exclusive, so a join
+-- keeps the kind of its source only when each tracked row joins with at
+-- most one row of the other relations: those are reached through
+-- equalities on a unique key.  The queries are only planned: the notice
+-- is what is tested.
+-- ---------------------------------------------------------------
+CREATE TABLE cq_many (id int, w int);
+CREATE TABLE cq_one (id int PRIMARY KEY, grp int);
+CREATE TABLE cq_grp (g bigint, h int, UNIQUE (g, h));
+CREATE UNIQUE INDEX cq_many_partial ON cq_many (id) WHERE w = 0;
+CREATE UNIQUE INDEX cq_many_expr ON cq_many ((id + w));
+CREATE VIEW cq_claim AS SELECT t.id, m.w FROM cq_tid t JOIN cq_many m ON t.id = m.id;
+
+-- (44) Untracked relation without a unique key (partial indexes and
+--      indexes on expressions do not count) : OPAQUE, also through a view.
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_many m WHERE t.id = m.id \g /dev/null
+EXPLAIN (COSTS OFF) SELECT * FROM cq_claim \g /dev/null
+EXPLAIN (COSTS OFF) SELECT b.k FROM cq_bid b, cq_many m WHERE b.k = m.id \g /dev/null
+-- (45) Lookup by a unique key : the kind of the source is kept.
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_one o WHERE t.id = o.id \g /dev/null
+EXPLAIN (COSTS OFF) SELECT id FROM cq_tid JOIN cq_one USING (id) \g /dev/null
+EXPLAIN (COSTS OFF) SELECT b.k FROM cq_bid b JOIN cq_one o ON o.id = b.k \g /dev/null
+EXPLAIN (COSTS OFF) SELECT s.id FROM (SELECT id FROM cq_tid) s, cq_one o WHERE s.id = o.id \g /dev/null
+-- (46) A key of several columns, reached through another relation (with
+--      an equality between two integer types) and a constant.
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_one o, cq_grp g
+  WHERE t.id = o.id AND o.grp = g.g AND g.h = 1 \g /dev/null
+-- (47) Same with half of the key, or with an inequality : OPAQUE.
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_one o, cq_grp g
+  WHERE t.id = o.id AND o.grp = g.g \g /dev/null
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_one o WHERE t.id <= o.id \g /dev/null
+-- (48) Two tracked relations, with a key on one side only : the rows of
+--      the other side are repeated.
+CREATE TABLE cq_fact (id int);
+SELECT add_provenance('cq_fact');
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_fact f WHERE t.id = f.id \g /dev/null
+-- (49) A parent table : its key does not hold over its children.
+CREATE TABLE cq_child () INHERITS (cq_one);
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, cq_one o WHERE t.id = o.id \g /dev/null
+EXPLAIN (COSTS OFF) SELECT t.id FROM cq_tid t, ONLY cq_one o WHERE t.id = o.id \g /dev/null
+-- (50) UNION ALL of two tables derived from the same one : they share
+--      its tokens.
+CREATE TABLE cq_copy1 AS SELECT id, provsql FROM cq_tid;
+CREATE TABLE cq_copy2 AS SELECT id, provsql FROM cq_tid;
+EXPLAIN (COSTS OFF) SELECT id FROM cq_copy1 UNION ALL SELECT id FROM cq_copy2 \g /dev/null
+EXPLAIN (COSTS OFF) SELECT id FROM cq_copy1 UNION ALL SELECT n FROM cq_tid2 \g /dev/null
+-- (51) The kind recorded for a table created from such a join.
+SET provsql.classify_top_level = off;
+CREATE TABLE cq_net AS SELECT t.id, m.w FROM cq_tid t, cq_many m WHERE t.id = m.id;
+CREATE TABLE cq_net_key AS SELECT t.id FROM cq_tid t, ONLY cq_one o WHERE t.id = o.id;
+SELECT (get_table_info('cq_net'::regclass::oid)).kind AS repeated,
+       (get_table_info('cq_net_key'::regclass::oid)).kind AS by_key;
+DROP VIEW cq_claim;
+DROP TABLE cq_net, cq_net_key, cq_copy1, cq_copy2, cq_fact, cq_child, cq_one,
+  cq_many, cq_grp;
 
 -- Cleanup ------------------------------------------------------------
 SELECT remove_provenance('cq_tid');

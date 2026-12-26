@@ -393,6 +393,7 @@ _C_FUNC_MAP = {
     'provsql_classify_query':       '/doxygen-c/html/classify__query_8h.html#aafc42e9a94c5f918f87e000a971edcf1',
     'provsql_classify_emit_notice': '/doxygen-c/html/classify__query_8h.html#a66b72aec3f370db5f259ccd410c09118',
     'classify_fromlist_shape_ok':   '/doxygen-c/html/classify__query_8c.html#aaab88d2968bf006992c370d037cc4c29',
+    'join_repeats_no_tracked_row':  '/doxygen-c/html/classify__query_8c.html#aa16248bbf18d08d441542b22940524c8',
     'bid_block_key_preserved':      '/doxygen-c/html/classify__query_8c.html#a664d6fcc2b9196bdc7e3943742d0fd68',
     'try_classify_multi_source_tid':'/doxygen-c/html/classify__query_8c.html#a4808d385dcf66ea8cdec978fe1fa4b20',
     'try_classify_union_all':       '/doxygen-c/html/classify__query_8c.html#a6ba0079e029e4bde3631a21d4bb07c87',

@@ -99,6 +99,15 @@ block-key promotion below resolves it separately via
 joins (``LEFT`` / ``RIGHT`` / ``FULL``) stay OPAQUE because their
 NULL-padding rows break per-row independence.
 
+A join must also use each row of the tracked relations at most once:
+otherwise several rows of the result share a token, and are neither
+independent nor exclusive.  :cfunc:`join_repeats_no_tracked_row` checks,
+at each level of the query, that from every relation with tracked
+sources all the other relations are reached through equalities on the
+columns of a unique index (not partial, nor on expressions, nor on a
+parent table with children).  A join with an untracked relation is
+subject to the same condition; any other join is OPAQUE.
+
 The kind is then decided from the cumulative tracked-source count:
 
 * shape failed → ``OPAQUE`` (hidden structure may carry correlations
@@ -139,8 +148,8 @@ extra group columns, no missing keys).  PG 18's synthetic
 **UNION ALL promotion.**  Set operations normally trip the shape
 gate, with one pre-dispatch exception:
 :cfunc:`try_classify_union_all` classifies a pure ``UNION ALL``
-whose every leg is itself TID and whose legs' source relations are
-pairwise disjoint as TID under the cumulative source list.  Non-TID
+whose every leg is itself TID and whose legs' source relations, and
+their registered ancestors, are pairwise disjoint as TID under the cumulative source list.  Non-TID
 legs (including BID legs: rows from different legs sharing a
 block-key value are independent, not mutually exclusive), legs over
 overlapping relations, and every other set-operation shape stay
@@ -1199,9 +1208,9 @@ mirrors the kind-half API.
 ``CREATE MATERIALIZED VIEW``, and ``SELECT INTO``: PG's parser
 transforms the third into the same statement node).  Pre-pass:
 :cfunc:`provsql_classify_query` runs on the inner ``Query``;
-when the classifier returns TID or BID and the target list
+when the target list
 projects a ``provsql`` column from a tracked, non-OPAQUE source,
-the hook captures the inherited kind plus the transitive ancestor
+the hook captures the kind that the classifier returns plus the transitive ancestor
 union (via :cfunc:`provsql_lookup_ancestry` on each
 classifier-reported source).  After delegating to
 ``standard_ProcessUtility``, the post-pass resolves the new

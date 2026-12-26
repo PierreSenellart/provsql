@@ -339,7 +339,7 @@ remove_provenance
 NOTICE:  ProvSQL: query result is TID (no provenance-tracked sources)
 id
 (0 rows)
-NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid, provsql_test.cq_tid2)
+NOTICE:  ProvSQL: query result is OPAQUE
 remove_provenance
 
 (1 row)
@@ -433,6 +433,29 @@ k|c
 1|2 (*)
 2|1 (*)
 (2 rows)
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is BID (sources: provsql_test.cq_bid)
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is OPAQUE
+add_provenance
+
+(1 row)
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_tid)
+NOTICE:  ProvSQL: query result is OPAQUE
+NOTICE:  ProvSQL: query result is TID (sources: provsql_test.cq_copy1, provsql_test.cq_tid2)
+repeated|by_key
+opaque|tid
+(1 row)
 remove_provenance
 
 (1 row)

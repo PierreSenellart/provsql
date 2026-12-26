@@ -38053,10 +38053,10 @@ typedef struct ProvSQLCtasCapture {
  * Fires only when the inner @c SELECT's target list projects a base-
  * level @c Var (possibly through @c RelabelType wrappers) that
  * resolves to the @c provsql column of an @c RTE_RELATION whose
- * metadata is non-OPAQUE.  Anything else (no @c provsql in the
- * projection, classifier says OPAQUE, the projected source is itself
- * OPAQUE) leaves @c cap->fire false and the post-pass becomes a
- * no-op.
+ * metadata is non-OPAQUE, or when the rewriting adds the @c provsql
+ * column of the rows.  The kind recorded is the one of the classifier,
+ * OPAQUE included.  Anything else leaves @c cap->fire false and the
+ * post-pass becomes a no-op.
  */
 static void provsql_ProcessUtility_capture(Node *parsetree,
                                            ProvSQLCtasCapture *cap) {
@@ -38147,9 +38147,6 @@ static void provsql_ProcessUtility_capture(Node *parsetree,
       if (cls.kind == PROVSQL_TABLE_BID)
         cls.kind = PROVSQL_TABLE_OPAQUE;
     }
-  } else if (cls.kind == PROVSQL_TABLE_OPAQUE) {
-    list_free(cls.source_relids);
-    return;
   }
 
   /* Transitive ancestor union: lookup each classifier-reported source's

@@ -14,6 +14,9 @@ tid|t
 t2_kind|t2_ancestors_correct
 tid|t
 (1 row)
+t2b_kind
+opaque
+(1 row)
 t3_kind|t3_ancestors_correct
 tid|t
 (1 row)
@@ -23,8 +26,11 @@ t3_rows_without_token
 t4_kind|t4_block_key|t4_ancestors_correct
 bid|{1}|t
 (1 row)
-t5_no_metadata|t5_no_ancestry
-t|t
+t5_kind|t5_ancestors_correct
+opaque|t
+(1 row)
+t5_rows_without_token
+0
 (1 row)
 t6_kind|t6_ancestors_correct
 tid|t

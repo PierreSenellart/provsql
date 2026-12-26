@@ -14,11 +14,11 @@
 -- Output is shaped to be OID-stable: we compare ancestor lists
 -- against the source relation's OID rather than printing raw OIDs.
 
-CREATE TABLE ci_src_a(x int, y int);
+CREATE TABLE ci_src_a(x int PRIMARY KEY, y int);
 INSERT INTO ci_src_a VALUES (1, 10), (2, 20), (3, 30);
 SELECT add_provenance('ci_src_a');
 
-CREATE TABLE ci_src_b(x int, lbl text);
+CREATE TABLE ci_src_b(x int PRIMARY KEY, lbl text);
 INSERT INTO ci_src_b VALUES (1, 'b1'), (2, 'b2');
 SELECT add_provenance('ci_src_b');
 
@@ -39,7 +39,7 @@ SELECT (get_table_info('ci_t1'::regclass::oid)).kind  AS t1_kind,
 -- (2) Multi-source TID CTAS (join over two disjoint TID sources)
 --     projecting one source's provsql: classifier promotes to TID
 --     (every source TID, ancestor sets {ci_src_a} and {ci_src_b}
---     pairwise disjoint).  The CTAS hook fires and records
+--     pairwise disjoint, join on the keys).  The CTAS hook fires and records
 --     kind=TID, ancestors=union({ci_src_a, ci_src_b}).
 -- ---------------------------------------------------------------
 CREATE TABLE ci_t2 AS
@@ -51,6 +51,13 @@ SELECT (get_table_info('ci_t2'::regclass::oid)).kind  AS t2_kind,
             FROM unnest(ARRAY['ci_src_a'::regclass::oid,
                               'ci_src_b'::regclass::oid]) o)
                                                        AS t2_ancestors_correct;
+
+-- (2b) Same without the join on the keys: a token of ci_src_a is in
+--      several rows, so the table is recorded as opaque.
+CREATE TABLE ci_t2b AS
+  SELECT a.x, a.provsql FROM ci_src_a a, ci_src_b b;
+SELECT (get_table_info('ci_t2b'::regclass::oid)).kind AS t2b_kind;
+DROP TABLE ci_t2b;
 
 -- ---------------------------------------------------------------
 -- (3) CTAS without projecting provsql: the rewriting still gives the
@@ -83,15 +90,20 @@ SELECT (get_table_info('ci_t4'::regclass::oid)).kind       AS t4_kind,
 -- (5) BID source: target list DROPS the block-key column.  The
 --     classifier's BID-projection check (the n_meta == 1 branch
 --     resolves outer Vars through subqueries back to base columns)
---     now reports OPAQUE for this case, so the CTAS hook skips
---     and no metadata is recorded for the new relation.  The
---     resulting ci_t5 is untracked -- safer than the previous
---     "demote to TID" behaviour, which advertised independence
---     the rows did not actually have under any preserved column.
+--     now reports OPAQUE for this case, and the CTAS hook records
+--     it, with the ancestors: the rows are neither independent nor
+--     exclusive under any preserved column, and the table still
+--     needs the guard that gives a token to a row inserted later.
 -- ---------------------------------------------------------------
 CREATE TABLE ci_t5 AS SELECT v, provsql FROM ci_bid;
-SELECT get_table_info('ci_t5'::regclass::oid) IS NULL  AS t5_no_metadata,
-       get_ancestors('ci_t5'::regclass::oid)  IS NULL  AS t5_no_ancestry;
+SELECT (get_table_info('ci_t5'::regclass::oid)).kind       AS t5_kind,
+       get_ancestors('ci_t5'::regclass::oid)
+         = ARRAY['ci_bid'::regclass::oid]                  AS t5_ancestors_correct;
+INSERT INTO ci_t5(v) VALUES (300);
+SET provsql.active = off;
+SELECT count(*) FILTER (WHERE provsql IS NULL) AS t5_rows_without_token
+  FROM ci_t5;
+RESET provsql.active;
 
 -- ---------------------------------------------------------------
 -- (6) SELECT INTO: PG's parser transforms this to CreateTableAsStmt;
