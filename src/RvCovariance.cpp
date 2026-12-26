@@ -43,6 +43,7 @@ PG_FUNCTION_INFO_V1(rv_correlation);
 #include <string>
 #include <vector>
 #include "provsql_interrupt.h"
+#include "tool_registry_sync.h"
 
 namespace provsql {
 
@@ -326,6 +327,7 @@ std::optional<double> computeCorrelation(GenericCircuit &gc, gate_t x,
  */
 Datum rv_covariance(PG_FUNCTION_ARGS)
 {
+  provsql_sync_tool_registry_once();  // honour persisted tool-registry overrides
   try {
     provsql_interrupt_scope interrupt_scope;
     pg_uuid_t *x = PG_GETARG_UUID_P(0);
@@ -364,6 +366,7 @@ Datum rv_covariance(PG_FUNCTION_ARGS)
  */
 Datum rv_correlation(PG_FUNCTION_ARGS)
 {
+  provsql_sync_tool_registry_once();  // honour persisted tool-registry overrides
   try {
     provsql_interrupt_scope interrupt_scope;
     pg_uuid_t *x = PG_GETARG_UUID_P(0);

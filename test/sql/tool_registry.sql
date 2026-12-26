@@ -96,6 +96,31 @@ SELECT set_tool_enabled('dpmc', false);
 SELECT probability_evaluate(provsql, 'wmc') FROM tr_r;
 DROP TABLE tr_r;
 
+-- The moments of random variables honour the registry too, from the first
+-- evaluation of a session on: with every compiler disabled, the selector of
+-- the mixture is sampled, since no compiler gives its exact probability.
+CREATE TABLE tr_a AS SELECT i AS id FROM generate_series(1,18) i;
+CREATE TABLE tr_b AS SELECT i AS id FROM generate_series(1,18) i;
+SELECT add_provenance('tr_a');
+SELECT add_provenance('tr_b');
+DO $$ BEGIN
+  PERFORM set_prob(provenance(), 0.3) FROM tr_a;
+  PERFORM set_prob(provenance(), 0.3) FROM tr_b;
+END $$;
+CREATE TABLE tr_event AS
+  SELECT 1 AS one FROM tr_a WHERE id = 1
+EXCEPT
+  SELECT 1 FROM tr_a a JOIN tr_b b ON (b.id*7 + a.id*3) % 5 < 2;
+\c -
+SET search_path TO provsql_test,provsql;
+CREATE TEMP TABLE tr_m AS
+  SELECT expected(mixture(provenance(), normal(1000,1), normal(0,1))) AS m
+  FROM tr_event;
+SELECT remove_provenance('tr_m');
+SELECT CASE WHEN abs(m - 1.05922619) < 0.0000001 THEN 'exact' ELSE 'sampled' END
+  AS moment FROM tr_m;
+DROP TABLE tr_m, tr_event, tr_b, tr_a;
+
 -- The mutators are superuser-only: execute is revoked from PUBLIC.
 SELECT
   has_function_privilege('public', 'provsql.register_tool(text,text,text,text[],text[],text,text,text,text,int,boolean,text)', 'EXECUTE') AS register,

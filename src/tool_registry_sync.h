@@ -24,4 +24,11 @@
 
 void provsql_sync_tool_registry();
 
+/**
+ * @brief Same, but at most once per statement, unless the registry is changed
+ *        in between: for the functions that rarely need a tool and may be
+ *        called on every row (the moments of random variables).
+ */
+void provsql_sync_tool_registry_once();
+
 #endif

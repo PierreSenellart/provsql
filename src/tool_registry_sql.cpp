@@ -32,6 +32,7 @@ extern "C" {
 #include "fmgr.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "access/xact.h"
 #include "executor/spi.h"
 #include "catalog/pg_type.h"
 #include "utils/array.h"
@@ -60,6 +61,10 @@ PG_FUNCTION_INFO_V1(tool_registry_set_preference);
 #include <vector>
 
 namespace {
+
+/// Start of the statement the registry was last reloaded in, or 0 if the
+/// overrides were changed since.
+TimestampTz synced_statement = 0;
 
 /// Read a SQL text into a std::string.
 std::string text_to_string(text *t)
@@ -146,6 +151,7 @@ bool overrides_table_exists()
 /// Upsert a complete record (removed=false) into provsql.tool_overrides.
 void upsert_override(const provsql::ToolRecord &rec)
 {
+  synced_statement = 0;
   Oid types[13] = {TEXTOID, TEXTOID, TEXTOID, TEXTARRAYOID, TEXTARRAYOID,
                    TEXTOID, TEXTOID, INT4OID, BOOLOID, TEXTARRAYOID,
                    TEXTOID, TEXTOID, TEXTOID};
@@ -181,6 +187,7 @@ void upsert_override(const provsql::ToolRecord &rec)
 /// Tombstone a name (removed=true) so the seeded default, if any, is hidden.
 void tombstone_override(const std::string &name)
 {
+  synced_statement = 0;
   Oid types[1] = {TEXTOID};
   Datum vals[1] = {CStringGetTextDatum(name.c_str())};
   SPI_execute_with_args(
@@ -242,6 +249,13 @@ void provsql_sync_tool_registry()
     }
   }
   SPI_finish();
+  synced_statement = GetCurrentStatementStartTimestamp();
+}
+
+void provsql_sync_tool_registry_once()
+{
+  if (synced_statement != GetCurrentStatementStartTimestamp())
+    provsql_sync_tool_registry();
 }
 
 /**
