@@ -211,8 +211,7 @@ gate_t mostFrequentVar(const Clauses &clauses)
 DTreeInterval recurse(DTreeContext &ctx, Clauses clauses, double max_width)
 {
   check_stack_depth();
-  if(provsql_interrupted)
-    throw CircuitException("Interrupted");
+  provsql_poll_interrupt();
   ++ctx.steps;
   checkBudget(ctx);
 
@@ -613,8 +612,7 @@ DTreeInterval genRefineGroup(GenContext &ctx, BooleanGate op,
 DTreeInterval genRefine(GenContext &ctx, gate_t g, Assignment &A, double w)
 {
   check_stack_depth();
-  if(provsql_interrupted)
-    throw CircuitException("Interrupted");
+  provsql_poll_interrupt();
   ++ctx.steps;
   checkBudget(ctx);
   newPass(ctx);
@@ -650,8 +648,7 @@ DTreeInterval genRefineGroup(GenContext &ctx, BooleanGate op,
                              Assignment &A, double w)
 {
   check_stack_depth();
-  if(provsql_interrupted)
-    throw CircuitException("Interrupted");
+  provsql_poll_interrupt();
   ++ctx.steps;
   checkBudget(ctx);
 
