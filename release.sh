@@ -207,7 +207,7 @@ if [[ -n "$PREV_TAG" ]]; then
  * no-op.  PostgreSQL still requires its presence to offer an
  * ALTER EXTENSION provsql UPDATE path between these versions.
  */
-SET search_path TO provsql;
+SET LOCAL search_path TO provsql;
 EOF
       git add "$UPGRADE_SCRIPT"
     else
