@@ -169,6 +169,6 @@ provsql_stats
 novalue
 384a6dde-a33c-5f4d-b6f9-0e04a6b564e6
 (1 row)
-old_generator_calls
+wrong_generator_calls
 0
 (1 row)

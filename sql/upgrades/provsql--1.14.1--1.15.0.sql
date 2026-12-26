@@ -142,6 +142,17 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SET search_path=provsql,pg_temp,public;
 
+-- gen_random_uuid() is built in from PostgreSQL 13 on; before that, uuid-ossp
+-- provides the generator, as in the installation script.
+DO $do$
+BEGIN
+  IF current_setting('server_version_num')::int < 130000 THEN
+    EXECUTE replace(
+      pg_get_functiondef('provsql.provenance_guard_body()'::regprocedure),
+      'pg_catalog.gen_random_uuid()', 'public.uuid_generate_v4()');
+  END IF;
+END $do$;
+
 CREATE OR REPLACE FUNCTION create_provenance_mapping(
   newtbl text,
   oldtbl regclass,
