@@ -59,6 +59,7 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         pg: [15, 19]
     name: macOS – PostgreSQL ${{ matrix.pg }}

@@ -60,6 +60,7 @@ jobs:
     # Skip tests on tag pushes: the same commit was already tested on master
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     strategy:
+      fail-fast: false
       matrix:
         pg: [19, 18, 17, 16, 15, 14, 13, 12, 11]
     name: 🐘 PostgreSQL ${{ matrix.pg }}
