@@ -11,6 +11,8 @@
 --     update_provenance.
 --   * Functions that read or evaluate a circuit tell the planner that they
 --     are costly.
+--   * ANALYZE works on a table with a random_variable column, and no longer
+--     warns about agg_token columns.
 -- ----------------------------------------------------------------------
 
 SET LOCAL search_path TO provsql;
@@ -782,5 +784,27 @@ ALTER FUNCTION mutual_information(random_variable, random_variable) COST 1000;
 ALTER FUNCTION shapley_all_vars(uuid, text, text, boolean) COST 1000;
 ALTER FUNCTION compile_to_ddnnf(uuid, text) COST 1000;
 ALTER FUNCTION compile_to_ddnnf_dot(uuid, text) COST 1000;
+
+-- ----------------------------------------------------------------------
+-- 7. ANALYZE of random_variable and agg_token columns
+-- ----------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION token_typanalyze(internal)
+  RETURNS boolean
+  AS 'provsql','token_typanalyze' LANGUAGE C STRICT;
+
+DO $do$
+BEGIN
+  IF current_setting('server_version_num')::int >= 130000 THEN
+    EXECUTE 'ALTER TYPE random_variable SET (ANALYZE = token_typanalyze)';
+    EXECUTE 'ALTER TYPE agg_token SET (ANALYZE = token_typanalyze)';
+  ELSE
+    -- ALTER TYPE ... SET does not exist before PostgreSQL 13.
+    UPDATE pg_catalog.pg_type
+    SET typanalyze = 'token_typanalyze(internal)'::regprocedure
+    WHERE oid IN ('random_variable'::regtype, 'agg_token'::regtype);
+  END IF;
+END
+$do$;
 
 SELECT reset_constants_cache();

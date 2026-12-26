@@ -2799,10 +2799,21 @@ CREATE OR REPLACE FUNCTION agg_token_cast(agg_token)
   RETURNS text
   AS 'provsql','agg_token_cast' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
+/**
+ * @brief Analyze function of the agg_token and random_variable types
+ *
+ * Collects the fraction of NULL values only, as for a type without any
+ * comparison: the values are not to be sorted.
+ */
+CREATE OR REPLACE FUNCTION token_typanalyze(internal)
+  RETURNS boolean
+  AS 'provsql','token_typanalyze' LANGUAGE C STRICT;
+
 CREATE TYPE agg_token (
   internallength = 117,
   input = agg_token_in,
   output = agg_token_out,
+  analyze = token_typanalyze,
   alignment = char
 );
 
@@ -4394,6 +4405,7 @@ CREATE TYPE random_variable (
   internallength = 16,
   input  = random_variable_in,
   output = random_variable_out,
+  analyze = token_typanalyze,
   alignment = char
 );
 

@@ -1,0 +1,14 @@
+\set ECHO none
+attname|null_frac|avg_width|n_distinct|histogram
+grp|0|4|5|f
+id|0|4|-1|t
+x|0.25|16|0|f
+(3 rows)
+ERROR:  comparison or ordering of random_variable values is meaningless: a random_variable is a distribution, not a scalar
+add_provenance
+
+(1 row)
+attname|null_frac|avg_width|n_distinct|histogram
+grp|0|4|-1|t
+s|0|117|0|f
+(2 rows)

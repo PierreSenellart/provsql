@@ -6,7 +6,8 @@
 # (signature, return type, body hash, language, volatility, strictness,
 # parallel safety, security, settings, privileges, cost and row
 # estimates), aggregates,
-# operators (with commutators), casts (with their context), types, enum
+# operators (with commutators), casts (with their context), types (with
+# their analyze function), enum
 # values, and relations (with their privileges and row-level security).
 #
 # This is the strong form of the extension_upgrade pg_regress canary:
@@ -83,7 +84,7 @@ FROM pg_cast c
 WHERE c.castsource IN (SELECT oid FROM pg_type WHERE typnamespace='provsql'::regnamespace)
    OR c.casttarget IN (SELECT oid FROM pg_type WHERE typnamespace='provsql'::regnamespace)
 ORDER BY 1;
-SELECT 'TYPE|' || t.typname || '|' || t.typtype::text FROM pg_type t
+SELECT 'TYPE|' || t.typname || '|' || t.typtype::text || '|' || t.typanalyze::text FROM pg_type t
 WHERE t.typnamespace = 'provsql'::regnamespace AND t.typname NOT LIKE '\_%' ORDER BY 1;
 SELECT 'ENUM|' || t.typname || '|' || e.enumsortorder || '|' || e.enumlabel
 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid

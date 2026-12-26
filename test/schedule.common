@@ -96,7 +96,7 @@ test: kcmcp_client_managed
 # Where-provenance, the tutorial, and the case studies
 test: keyword_table where_provenance where_provenance_join where_provenance_or tutorial casestudy1
 test: sightings
-test: casestudy2 casestudy3 casestudy5 group_by_empty grouping_sets continuous_basic continuous_sampler continuous_arithmetic continuous_transforms
+test: casestudy2 casestudy3 casestudy5 group_by_empty grouping_sets continuous_basic continuous_analyze continuous_sampler continuous_arithmetic continuous_transforms
 
 # Continuous random variables
 test: continuous_selection

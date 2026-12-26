@@ -88,7 +88,7 @@ INTERNAL_FUNCTIONS = {
     'insert_statement_trigger',
     'update_statement_trigger', 'delete_statement_trigger',
     # agg_token type internals (I/O, casts, operators)
-    'agg_token_in', 'agg_token_out', 'agg_token_cast',
+    'agg_token_in', 'agg_token_out', 'agg_token_cast', 'token_typanalyze',
     'agg_token_to_float', 'agg_token_to_float8',
     'agg_token_to_int', 'agg_token_to_int4', 'agg_token_to_int8',
     'agg_token_to_numeric', 'agg_token_to_bool',
