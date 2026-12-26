@@ -73,10 +73,10 @@ Prerequisites
    * `minic2d <http://reasoning.cs.ucla.edu/minic2d/>`_ (also requires
      ``hgr2htree``)
    * `Panini (KCBox) <https://github.com/meelgroup/KCBox>`_
-   * `weightmc <https://bitbucket.org/kuldeepmeel/weightmc/src/master/>`_,
-     `Ganak <https://github.com/meelgroup/ganak>`_,
+   * `Ganak <https://github.com/meelgroup/ganak>`_,
      `SharpSAT-TD <https://github.com/Laakeri/sharpsat-td>`_,
-     `DPMC <https://github.com/vardigroup/DPMC>`_ (weighted model counters)
+     `DPMC <https://github.com/vardigroup/DPMC>`_ (weighted model counters);
+     ``weightmc`` is still supported, but its repository is no longer online
 
    All of these are optional: ProvSQL ships with an in-process
    tree-decomposition compiler that needs no external binary. One of
@@ -300,9 +300,8 @@ Docker Container
 For a quick trial without any local installation, a demonstration Docker
 container is available. Alongside the extension and a pre-installed ProvSQL
 Studio it bundles a set of the optional external tools: the ``d4`` and
-``dsharp`` knowledge compilers, the ``ganak``, ``sharpsat-td`` and
-``weightmc`` weighted model counters, and ``graph-easy`` for ASCII circuit
-rendering.
+``dsharp`` knowledge compilers, the ``ganak`` and ``sharpsat-td`` weighted
+model counters, and ``graph-easy`` for ASCII circuit rendering.
 
 .. code-block:: bash
 

@@ -56,7 +56,7 @@ ProvSQL and ProvSQL Studio are licensed under the **MIT License**.
 For convenience the image also bundles optional external knowledge compilers,
 model counters and renderers that ProvSQL can invoke as **separate
 subprocesses** (never linked into the extension): **d4** and **dsharp**
-(knowledge compilers), **ganak**, **sharpsat-td** and **weightmc** (weighted
+(knowledge compilers), **ganak** and **sharpsat-td** (weighted
 model counters), **Graphviz** (`dot`), and **graph-easy**. Each is distributed
 under **its own upstream license** (for instance Graphviz under EPL, graph-easy
 under the Perl license; the compilers and counters under their respective

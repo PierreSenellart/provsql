@@ -72,7 +72,7 @@ jobs:
           distribution: Ubuntu-24.04
       - run: apt update
       - run: apt -y install --no-install-recommends postgresql libgraph-easy-perl libboost-dev libboost-serialization-dev unzip zlib1g-dev libgmp-dev git build-essential postgresql-server-dev-all python3
-      # d4 / dsharp / weightmc are exercised by the Linux matrix; the WSL
+      # d4 / dsharp are exercised by the Linux matrix; the WSL
       # job's signal is "does the extension build and run under WSL", so
       # tests that need those binaries skip cleanly here.
       # Full history + tags are needed so Makefile.internal's

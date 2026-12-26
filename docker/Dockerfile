@@ -55,15 +55,6 @@ RUN cd /tmp/ &&\
     mv dsharp /tmp/tools/ &&\
     chmod a+x /tmp/tools/dsharp
 
-# TOOL weightmc
-RUN cd /tmp &&\
-    git clone https://bitbucket.org/kuldeepmeel/weightmc/src/master/ weightmc &&\
-    cd weightmc/wmc-src &&\
-    ./configure &&\
-    make &&\
-    mv weightmc /tmp/tools &&\
-    chmod a+x /tmp/tools/weightmc
-
 # TOOL ganak (modern weighted/projected model counter). The full from-source
 # build pulls in CryptoMiniSat / Arjun / SBVA / cadical, so we use the
 # upstream prebuilt static binary instead.

@@ -1,6 +1,6 @@
 name: Install knowledge compilers
 description: >-
-  Build and cache d4, dsharp, weightmc into /usr/local/bin. Each tool is
+  Build and cache d4 and dsharp into /usr/local/bin. Each tool is
   pinned to an upstream SHA (upstream repos build off master, which is
   fragile) and cached under that SHA so subsequent runs skip the build.
 
@@ -11,9 +11,6 @@ inputs:
   dsharp-ref:
     description: Git SHA for QuMuLab/dsharp
     default: dacd791f11071d0e8fd02103c84a45c455aced9f
-  weightmc-ref:
-    description: Git SHA for kuldeepmeel/weightmc
-    default: 1745a804da166ccb76e596100bfa338c7fa7a7f6
 
 runs:
   using: composite
@@ -56,24 +53,3 @@ runs:
         mv Makefile_gmp Makefile
         make
         mv dsharp /usr/local/bin/
-
-    - name: Restore weightmc cache
-      id: cache-weightmc
-      uses: actions/cache@v5
-      with:
-        path: /usr/local/bin/weightmc
-        key: kc-weightmc-${{ runner.os }}-${{ inputs.weightmc-ref }}
-
-    - name: Build weightmc
-      if: steps.cache-weightmc.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        rm -rf /tmp/kc-weightmc
-        git clone https://bitbucket.org/kuldeepmeel/weightmc.git /tmp/kc-weightmc
-        cd /tmp/kc-weightmc
-        git checkout ${{ inputs.weightmc-ref }}
-        cd wmc-src
-        ./configure
-        make
-        mv weightmc /usr/local/bin/
