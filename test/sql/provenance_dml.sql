@@ -75,8 +75,6 @@ UPDATE pd_u SET p = probability_evaluate(provenance())
   FROM pd_a LEFT JOIN pd_b ON pd_a.id = pd_b.id WHERE pd_u.id = pd_a.id;
 WITH s AS (SELECT DISTINCT id FROM pd_a)
   UPDATE pd_u SET p = probability_evaluate(provenance()) FROM s WHERE pd_u.id = s.id;
-WITH s AS (SELECT id, probability_evaluate(provenance()) AS q FROM pd_a)
-  INSERT INTO pd_u SELECT 10 + id, q FROM s;
 
 -- The token is read with the rights of the user
 CREATE ROLE pd_user;

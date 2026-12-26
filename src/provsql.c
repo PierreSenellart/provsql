@@ -36596,6 +36596,69 @@ static void rewrite_dml_ctes_provenance(const constants_t *constants,
   }
 }
 
+/** @brief Whether two lists of CTEs have a name in common. */
+static bool cte_names_overlap(List *a, List *b) {
+  ListCell *la, *lb;
+  foreach (la, a)
+    foreach (lb, b)
+      if (strcmp(((CommonTableExpr *)lfirst(la))->ctename,
+                 ((CommonTableExpr *)lfirst(lb))->ctename) == 0)
+        return true;
+  return false;
+}
+
+/**
+ * @brief Move the @c WITH clause of an INSERT ... SELECT to its source.
+ *
+ * @c "WITH s AS (...) INSERT INTO t SELECT ... FROM s" is
+ * @c "INSERT INTO t WITH s AS (...) SELECT ... FROM s", but its CTEs are out
+ * of the source SELECT, which is all that is rewritten: the source would seem
+ * to read no tracked relation.  Where the CTEs cannot be moved (they modify
+ * data, the rest of the statement may read them, or the source has one of the
+ * same name), the loss is reported.
+ */
+static void move_insert_ctes_to_source(const constants_t *constants,
+                                       Query *q) {
+  RangeTblEntry *src = NULL;
+  ListCell *lc;
+  bool tracked = false;
+
+  foreach (lc, q->cteList) {
+    Query *cq = (Query *)((CommonTableExpr *)lfirst(lc))->ctequery;
+    if (cq->commandType == CMD_SELECT && has_provenance(constants, cq))
+      tracked = true;
+  }
+  if (!tracked)
+    return;
+  foreach (lc, q->rtable) {
+    RangeTblEntry *r = (RangeTblEntry *)lfirst(lc);
+    if (r->rtekind == RTE_SUBQUERY && r->subquery != NULL) {
+      src = r;
+      break;
+    }
+  }
+  if (src == NULL)
+    return;
+
+  if (q->hasModifyingCTE || checkExprHasSubLink((Node *)q->returningList) ||
+      checkExprHasSubLink((Node *)q->onConflict) ||
+      cte_names_overlap(q->cteList, src->subquery->cteList)) {
+    provsql_warning_tagged_hint(
+      PROVSQL_GAP, "insert-with-untracked",
+      "Write the WITH clause after INSERT INTO, before the SELECT.",
+      "WITH ... INSERT: provenance not propagated to the inserted rows");
+    return;
+  }
+
+  /* The CTEs stay one level above their own bodies; the source gets one level
+   * closer to them. */
+  IncrementVarSublevelsUp((Node *)src->subquery, -1, 1);
+  src->subquery->cteList = list_concat(q->cteList, src->subquery->cteList);
+  src->subquery->hasRecursive |= q->hasRecursive;
+  q->cteList = NIL;
+  q->hasRecursive = false;
+}
+
 /**
  * @brief Propagate provenance through INSERT ... SELECT.
  *
@@ -37550,6 +37613,7 @@ static PlannedStmt *provsql_planner(Query *q,
   if (q->commandType == CMD_INSERT && q->rtable && provsql_active) {
     const constants_t constants = get_constants(false);
     if (constants.ok) {
+      move_insert_ctes_to_source(&constants, q);
       if (provenance_in_sublink_walker((Node *)q, (void *)&constants))
         provsql_unsupported(PROVSQL_OUT_OF_SCOPE, "provenance-in-sublink", "a subquery over a provenance-tracked relation cannot be "
                             "used as a scalar subquery / IN / EXISTS expression; put "

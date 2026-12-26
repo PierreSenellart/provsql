@@ -1,0 +1,38 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+add_provenance
+
+(1 row)
+add_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+src|id|prob
+distinct|1|0.7500
+distinct|2|0.5000
+nested|1|0.7500
+nested|2|0.5000
+plain|1|0.5000
+plain|2|0.5000
+plain|3|0.5000
+twice|1|0.5000
+twice|2|0.5000
+twice|3|0.5000
+union|1|0.5000
+untracked|7|1.0000
+(12 rows)
+WARNING:  ProvSQL: INSERT ... SELECT: provenance not propagated to the inserted rows
+DETAIL:  provsql-reason: insert-select-untracked; scope: deliberate
+HINT:  Track the target with add_provenance() first, or store provenance() in a column.
+id|p
+1|0.7500
+2|0.5000
+(2 rows)
+WARNING:  ProvSQL: WITH ... INSERT: provenance not propagated to the inserted rows
+WARNING:  ProvSQL: WITH ... INSERT: provenance not propagated to the inserted rows
+WARNING:  ProvSQL: WITH ... INSERT: provenance not propagated to the inserted rows
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in a WITH clause before INSERT; write it after INSERT INTO, before the SELECT

@@ -46,7 +46,6 @@ ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement tha
 ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement except directly in the SET and WHERE clauses of an UPDATE or a DELETE
 ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement with a tracked relation on the null-padded side of an outer join
 ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement that reads a WITH query over a tracked relation
-ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in a WITH clause before INSERT; write it after INSERT INTO, before the SELECT
 ERROR:  permission denied for table pd_a
 ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement on a table with row-level security, unless the statement reads a column of the table
 id|p
