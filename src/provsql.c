@@ -25,7 +25,9 @@
 #include "access/transam.h"
 #include "access/htup_details.h"
 #include "access/sysattr.h"
+#include "catalog/objectaccess.h"
 #include "catalog/pg_aggregate.h"
+#include "catalog/pg_database.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_class.h"           /* RELKIND_VIEW */
 #include "catalog/pg_collation.h"
@@ -37773,6 +37775,7 @@ static void provsql_executor_end(QueryDesc *queryDesc) {
  * ------------------------------------------------------------------------- */
 
 static ProcessUtility_hook_type prev_ProcessUtility = NULL;
+static object_access_hook_type prev_object_access = NULL;
 
 /** @brief State captured by the pre-execution pass for the post-execution one. */
 typedef struct ProvSQLCtasCapture {
@@ -38290,6 +38293,23 @@ static void provsql_ProcessUtility(
   provsql_in_matview_refresh = saved_in_refresh;
 
   provsql_ProcessUtility_apply(parsetree, &cap);
+}
+
+/**
+ * @brief Object access hook: close the circuit store of a database being
+ *        dropped, before PostgreSQL removes its files.
+ *
+ * Called once the drop is known to be allowed.  Should it fail afterwards
+ * (other sessions are connected, for instance), the store is opened again
+ * when next used.
+ */
+static void provsql_object_access(ObjectAccessType access, Oid classId,
+                                  Oid objectId, int subId, void *arg) {
+  if (prev_object_access)
+    prev_object_access(access, classId, objectId, subId, arg);
+
+  if (access == OAT_DROP && classId == DatabaseRelationId)
+    provsql_store_close(objectId);
 }
 
 /**
@@ -39502,6 +39522,7 @@ void _PG_init(void) {
   prev_ExecutorStart = ExecutorStart_hook;
   prev_ExecutorEnd   = ExecutorEnd_hook;
   prev_ProcessUtility = ProcessUtility_hook;
+  prev_object_access = object_access_hook;
   prev_emit_log = emit_log_hook;
 #ifdef PROVSQL_INPROCESS_STORE
   /* Single-process store: no shared memory to request and no background
@@ -39525,6 +39546,7 @@ void _PG_init(void) {
   ExecutorStart_hook  = provsql_executor_start;
   ExecutorEnd_hook    = provsql_executor_end;
   ProcessUtility_hook = provsql_ProcessUtility;
+  object_access_hook  = provsql_object_access;
   emit_log_hook       = provsql_emit_log;
 
 #ifndef PROVSQL_INPROCESS_STORE
@@ -39550,6 +39572,7 @@ void _PG_fini(void) {
   ExecutorStart_hook  = prev_ExecutorStart;
   ExecutorEnd_hook    = prev_ExecutorEnd;
   ProcessUtility_hook = prev_ProcessUtility;
+  object_access_hook  = prev_object_access;
   emit_log_hook       = prev_emit_log;
 }
 

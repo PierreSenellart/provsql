@@ -425,7 +425,10 @@ static std::map<Oid, Oid> circuit_tablespaces;
  * not the worker's descriptors and mappings of them: kept, they would hold
  * the disk space of every dropped database, and four descriptors each, until
  * opening one more failed for lack of descriptors -- which a test run that
- * creates and drops a database per test reached after a few hundred.  A
+ * creates and drops a database per test reached after a few hundred.
+ * @c DROP @c DATABASE has the circuit closed first (message D); this is for
+ * the databases dropped some other way, by the replay of WAL on a standby for
+ * instance, or whose circuit was opened again in between.  A
  * circuit whose gates file is gone belongs to a dropped database (one being
  * cleaned up keeps it until the swap, and is not open meanwhile).
  */
@@ -442,6 +445,17 @@ static void closeDroppedCircuits()
     } else
       ++it;
   }
+}
+
+/** @brief Close the circuit of @p db_oid, if open. */
+static void closeCircuit(Oid db_oid)
+{
+  auto it = circuits.find(db_oid);
+  if(it == circuits.end())
+    return;
+  delete it->second;
+  circuits.erase(it);
+  circuit_tablespaces.erase(db_oid);
 }
 
 /** @brief Return (creating lazily if needed) the circuit for @p db_oid. */
@@ -637,6 +651,17 @@ static void send_circuit(const MMappedCircuit *circuit,
 /** @brief The body of @c provsql_mmap_dispatch, which may throw. */
 static void dispatch(char c, Oid db_oid, Oid db_tablespace)
 {
+    if(c=='D') {
+      /* The database is about to be dropped: close its circuit, without
+         opening it if it is not open, and say so. */
+      closeCircuit(db_oid);
+
+      char ack = 1;
+      if(!WRITEB(&ack, char))
+        provsql_error("Cannot write response to pipe (message type D)");
+      return;
+    }
+
     MMappedCircuit *circuit = getCircuit(db_oid, db_tablespace);
 
     if(c=='C' || c=='G' || c=='P' || c=='I' || c=='E')

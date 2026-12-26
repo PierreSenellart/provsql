@@ -346,6 +346,31 @@ static void provsql_store_sync_barrier(void)
   provsql_shmem_unlock();
 }
 
+void provsql_store_close(Oid db_oid)
+{
+  Oid db_tablespace = InvalidOid;
+  char ack;
+
+#ifndef PROVSQL_INPROCESS_STORE
+  /* A single-user backend has no worker to ask, and a worker that is not
+     ready has nothing open. */
+  if(!IsUnderPostmaster || !provsql_shared_state->worker_ready)
+    return;
+#endif
+
+  STARTWRITEM();
+  ADDWRITEM("D", char);
+  ADDWRITEM(&db_oid, Oid);
+  ADDWRITEM(&db_tablespace, Oid);
+
+  provsql_shmem_lock_exclusive();
+  if(!SENDWRITEM() || !READB(ack, char)) {
+    provsql_shmem_unlock();
+    provsql_error("Cannot communicate with pipe (message type D)");
+  }
+  provsql_shmem_unlock();
+}
+
 static void provsql_store_xact_callback(XactEvent event, void *arg)
 {
   (void) arg;

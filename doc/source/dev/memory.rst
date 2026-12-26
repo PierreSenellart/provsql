@@ -185,7 +185,9 @@ Mmap-Backed Data Structures
 :cfunc:`MMappedCircuit` (in :cfile:`MMappedCircuit.cpp`) is the
 persistent circuit store.  The worker maintains one instance per
 database in a ``std::map<Oid, MMappedCircuit*>``, created lazily on
-first use.  Each instance holds four mmap-backed containers, in the
+first use.  Before PostgreSQL removes the files of a database being
+dropped, an object access hook has the worker close its instance
+(:cfunc:`provsql_store_close`, message ``D``).  Each instance holds four mmap-backed containers, in the
 database's own directory (``base/<db_oid>`` under the data directory, or
 the corresponding path under ``pg_tblspc`` when the database lives in
 another tablespace):

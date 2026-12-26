@@ -16,3 +16,6 @@ mmap_files
 aux_dir_gone
 0
 (1 row)
+files_still_open
+0
+(1 row)
