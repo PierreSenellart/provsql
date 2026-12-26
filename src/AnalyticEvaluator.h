@@ -87,10 +87,15 @@ double pdfAt(const DistributionSpec &d, double c);
  * comparator's probability analytically and replaces the cmp by a
  * Bernoulli @c gate_input via @c GenericCircuit::resolveCmpToBernoulli.
  *
- * @param gc  Circuit to mutate in place.
- * @return    Number of comparators resolved by this pass.
+ * Only where nothing they compare is used elsewhere under @p root: that
+ * Bernoulli is independent of the rest of the circuit.  The others are left
+ * for the evaluation of correlated comparisons.
+ *
+ * @param gc    Circuit to mutate in place.
+ * @param root  Root of the circuit.
+ * @return      Number of comparators resolved by this pass.
  */
-unsigned runAnalyticEvaluator(GenericCircuit &gc);
+unsigned runAnalyticEvaluator(GenericCircuit &gc, gate_t root);
 
 /**
  * @brief Resolve the comparisons of a categorical variable with a constant.

@@ -2227,7 +2227,8 @@ bool inline_analytic_pivot_joint_table(GenericCircuit &gc,
 
 }  // namespace
 
-unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
+unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples,
+                             bool exact_only)
 {
   /* @c rv_mc_samples = 0 does NOT short-circuit the decomposer: the
    * monotone-shared-scalar fast path resolves a group of comparisons
@@ -2240,7 +2241,7 @@ unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
    * (a composite shared scalar, an RV-vs-RV joint table, a non-analytic
    * singleton) are gated on @p allow_mc; under @c samples = 0 a correlated
    * island with no closed form raises rather than falling back silently. */
-  const bool allow_mc = (samples > 0);
+  const bool allow_mc = (samples > 0) && !exact_only;
 
   /* Snapshot all gate_cmp ids that look like continuous islands.
    * Each call later mutates a snapshot entry from @c gate_cmp to
@@ -2265,9 +2266,9 @@ unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
   }
 
   /* Wire in-degree census over the circuit reachable from the root:
-   * indeg[g] is the number of parents that reference g anywhere there.  Compared per group against the
-   * references seen WITHIN the group's own island, it tells whether a
-   * mixture selector's Boolean sub-DAG is observed outside the group (a
+   * indeg[g] is the number of parents that reference g anywhere there.
+   * Compared per group against the references seen WITHIN the group's own
+   * island, it tells whether a mixture selector's Boolean sub-DAG is observed outside the group (a
    * coupling the island-local marginalisation cannot preserve). */
   std::unordered_map<gate_t, unsigned> indeg;
   {
@@ -2413,6 +2414,7 @@ unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
         resolved += static_cast<unsigned>(group.size());
         continue;
       }
+      if (exact_only) continue;
       /* Shared scalar with no closed-form CDF and MC disabled: raise
        * rather than let the cmps collapse to independent marginals. */
       throw CircuitException(
@@ -2436,6 +2438,8 @@ unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples)
       /* Integration declined (undefined density/CDF): fall through to MC or
        * the raise below. */
     }
+
+    if (exact_only) continue;
 
     /* Generic joint island (e.g. RV-vs-RV comparisons sharing a leaf):
      * only the 2^k MC joint table can evaluate it correctly.  With MC

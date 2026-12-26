@@ -45,7 +45,7 @@ std::size_t count_reachable(const GenericCircuit &gc, gate_t r)
 }  // namespace
 
 void resolveComparators(GenericCircuit &gc, gate_t root,
-                        bool simplify, bool decompose)
+                        bool simplify, CorrelatedComparators correlated)
 {
   // A comparison over a guarded selection (a gate_case, what a CASE, a
   // COALESCE, a GREATEST / LEAST over aggregates becomes) is expanded first,
@@ -90,17 +90,18 @@ void resolveComparators(GenericCircuit &gc, gate_t root,
   // stay correlation-aware through the Boolean translation.  Runs before
   // AnalyticEvaluator, which would otherwise resolve each shared comparator
   // into an independent marginal Bernoulli.  See the header for why the
-  // moment path passes decompose == false.
-  if (decompose && provsql_hybrid_evaluation)
+  // moment path passes CorrelatedComparators::Leave.
+  if (provsql_hybrid_evaluation)
     runHybridDecomposer(gc, root,
-                        static_cast<unsigned>(provsql_rv_mc_samples));
+                        static_cast<unsigned>(provsql_rv_mc_samples),
+                        correlated == CorrelatedComparators::Leave);
 
   const std::size_t gates_before = count_reachable(gc, root);
 
   // AnalyticEvaluator decides residual continuous-RV comparators (singleton
   // bare gate_rv vs gate_value, or two bare normals) by closed-form CDF,
   // replacing each with a Bernoulli gate_input carrying the probability.
-  const unsigned analytic = runAnalyticEvaluator(gc);
+  const unsigned analytic = runAnalyticEvaluator(gc, root);
 
   // Closed-form HAVING cmp-probability evaluators: Poisson-binomial for
   // COUNT(*) op C, the MIN / MAX closed forms, the weighted-sum DP for

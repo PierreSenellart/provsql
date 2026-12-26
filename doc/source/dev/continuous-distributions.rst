@@ -551,7 +551,9 @@ AnalyticEvaluator
 a decidable ``gate_cmp``. :cfunc:`runAnalyticEvaluator` snapshots
 every ``gate_cmp`` in the circuit, calls ``tryAnalyticDecide``
 per comparator, and on a non-NaN result collapses the gate to a
-Bernoulli ``gate_input`` with that probability.
+Bernoulli ``gate_input`` with that probability. A comparator whose
+variables are used elsewhere under the root (``OperandSharing``) is
+left alone: the Bernoulli would be independent of these other uses.
 ``tryAnalyticDecide`` recognises three shapes:
 
 - **RV vs constant** (either order): ``cdfDecide`` evaluates the

@@ -1,0 +1,15 @@
+\set ECHO none
+selector
+135.905
+(1 row)
+method|ok
+default|t
+monte-carlo|t
+(2 rows)
+mean|variance|moment
+t|t|t
+(1 row)
+method|ok
+relative|t
+stopping-rule|t
+(2 rows)

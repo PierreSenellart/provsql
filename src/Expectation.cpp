@@ -104,7 +104,8 @@ double evaluateBooleanProbability(const GenericCircuit &gc, gate_t boolRoot)
   GenericCircuit sub;
   gate_t sub_root;
   extractSubcircuit(gc, boolRoot, sub, sub_root);
-  resolveComparators(sub, sub_root, /*simplify=*/false, /*decompose=*/false);
+  resolveComparators(sub, sub_root, /*simplify=*/false,
+                     CorrelatedComparators::Leave);
   return booleanSubcircuitProbability(sub, sub_root);
 }
 
@@ -121,6 +122,37 @@ double mixturePi(const GenericCircuit &gc, gate_t p)
   return (gc.getGateType(p) == gate_input)
     ? gc.getProb(p)
     : evaluateBooleanProbability(gc, p);
+}
+
+/// Whether the selector of mixture @p g and its branches, or its nested
+/// selectors, read a random quantity in common: conditioning on the selector
+/// then changes the distribution of the branches.
+bool selectorTiedToBranches(const GenericCircuit &gc, gate_t g)
+{
+  const auto random_sources = [&gc](std::vector<gate_t> todo) {
+    std::unordered_set<gate_t> seen, sources;
+    while (!todo.empty()) {
+      const gate_t u = todo.back(); todo.pop_back();
+      if (!seen.insert(u).second) continue;
+      switch (gc.getGateType(u)) {
+        case gate_input: case gate_update: case gate_rv:
+          sources.insert(u);
+          break;
+        case gate_mulinput:
+          sources.insert(gc.getWires(u)[0]);
+          continue;
+        default:
+          break;
+      }
+      for (gate_t w : gc.getWires(u)) todo.push_back(w);
+    }
+    return sources;
+  };
+  const auto &wires = gc.getWires(g);
+  const auto selector = random_sources({wires[0]});
+  for (gate_t s : random_sources({wires[1], wires[2]}))
+    if (selector.count(s)) return true;
+  return false;
 }
 
 /// True iff @p g is a @c gate_rv whose distribution has a wired (token)
@@ -1569,6 +1601,9 @@ double rec_expectation(const GenericCircuit &gc, gate_t g, FootprintCache &fp)
       if (wires.size() != 3)
         throw CircuitException(
           "Expectation: gate_mixture must have exactly three children");
+      if (selectorTiedToBranches(gc, g))
+        return mc_raw_moment(gc, g, 1, "Expectation of a mixture whose "
+                                       "selector and branches are correlated");
       const double pi = mixturePi(gc, wires[0]);
       return pi        * rec_expectation(gc, wires[1], fp)
            + (1.0 - pi) * rec_expectation(gc, wires[2], fp);
@@ -1719,6 +1754,12 @@ double rec_variance(const GenericCircuit &gc, gate_t g, FootprintCache &fp)
       if (wires.size() != 3)
         throw CircuitException(
           "Variance: gate_mixture must have exactly three children");
+      if (selectorTiedToBranches(gc, g)) {
+        const std::string what =
+          "Variance of a mixture whose selector and branches are correlated";
+        const double mu = mc_raw_moment(gc, g, 1, what);
+        return mc_central_moment(gc, g, 2, mu, what);
+      }
       const double pi = mixturePi(gc, wires[0]);
       const double ex = rec_expectation(gc, wires[1], fp);
       const double ey = rec_expectation(gc, wires[2], fp);
@@ -1899,6 +1940,9 @@ double rec_raw_moment(const GenericCircuit &gc, gate_t g, unsigned k,
       if (wires.size() != 3)
         throw CircuitException(
           "Moment: gate_mixture must have exactly three children");
+      if (selectorTiedToBranches(gc, g))
+        return mc_raw_moment(gc, g, k, "Raw moment of a mixture whose "
+                                       "selector and branches are correlated");
       const double pi = mixturePi(gc, wires[0]);
       return pi        * rec_raw_moment(gc, wires[1], k, fp)
            + (1.0 - pi) * rec_raw_moment(gc, wires[2], k, fp);

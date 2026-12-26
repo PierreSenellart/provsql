@@ -16,6 +16,13 @@
 
 namespace provsql {
 
+/** @brief What becomes of the correlated comparators that have no closed
+ *  form. */
+enum class CorrelatedComparators {
+  Tabulate, ///< Sampled beforehand, into a table of their joint distribution
+  Leave     ///< Left in the circuit, whose evaluation has to sample them
+};
+
 /**
  * @brief Run the comparator-resolution pipeline on @p gc, rewriting every
  *        @c gate_cmp (RV comparison, HAVING aggregate comparison) into
@@ -35,18 +42,18 @@ namespace provsql {
  *   structure the fold rewrites, and a value-structure shared latent
  *   (@c mu_i + d inside @c normal(mu_i+d, s)) would be decoupled into
  *   independent Normals, corrupting the covariance.
- * @param decompose run @c runHybridDecomposer, which groups correlated
- *   comparators into a @c gate_mulinput joint table (capped at
- *   @c JOINT_TABLE_K_MAX).  The probability path wants it; the moment path
- *   leaves it false so genuinely-correlated comparators stay raw and fall
- *   to the direct RV Monte-Carlo sampler, which couples the shared base RV
- *   at any group size (no k cap, no joint-table quantisation).
+ * @param correlated what @c runHybridDecomposer, which groups correlated
+ *   comparators, does with those that have no closed form.  @c Tabulate
+ *   makes a @c gate_mulinput joint table (capped at @c JOINT_TABLE_K_MAX) of
+ *   @c provsql.rv_mc_samples samples, which any method can then evaluate.
+ *   @c Leave is for the moment path, and for the methods that sample the
+ *   circuit themselves: the accuracy of such a table would bound theirs.
  *
  * Emits the "shortcut by probability-side pre-pass" NOTICE at
  * @c provsql.verbose_level >= 5.
  */
 void resolveComparators(GenericCircuit &gc, gate_t root,
-                        bool simplify, bool decompose);
+                        bool simplify, CorrelatedComparators correlated);
 
 }  // namespace provsql
 

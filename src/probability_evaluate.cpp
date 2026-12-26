@@ -2768,10 +2768,16 @@ static Datum probability_evaluate_internal
   // single shared pipeline (value simplifier + island decomposer +
   // AnalyticEvaluator + the closed-form HAVING cmp evaluators + the
   // always-true rewrite).  The probability path runs the full pipeline;
-  // the scalar-moment path calls the same function with simplify/decompose
-  // off (see ComparatorResolution.h).
+  // the scalar-moment path calls the same function with simplify off (see
+  // ComparatorResolution.h).  The methods that sample the circuit to the
+  // accuracy requested sample the correlated comparators too.
+  const bool samples_circuit =
+    method == "relative" || method == "additive"
+    || method == "stopping-rule" || method == "monte-carlo";
   provsql::resolveComparators(gc, gc_root, /*simplify=*/true,
-                              /*decompose=*/true);
+                              samples_circuit
+                                ? provsql::CorrelatedComparators::Leave
+                                : provsql::CorrelatedComparators::Tabulate);
   /* After every resolution pass has run, any gate_rv left in the
    * circuit reaches the BoolExpr translation in getBooleanCircuit
    * unchanged; that walk recurses into the surrounding gate_cmp and

@@ -218,9 +218,13 @@ unsigned foldDegenerateMixtures(GenericCircuit &gc, bool read_probabilities);
  *                 as a use of a random source outside a group.
  * @param samples  Number of MC iterations used per marginalisation.
  *                 Callers typically pass @c provsql_rv_mc_samples.
+ * @param exact_only  Only resolve the groups that have a closed form, and
+ *                 leave the others as they are, to be sampled with the rest
+ *                 of the circuit.
  * @return         Number of comparators resolved by this pass.
  */
-unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples);
+unsigned runHybridDecomposer(GenericCircuit &gc, gate_t root, unsigned samples,
+                             bool exact_only);
 
 }  // namespace provsql
 

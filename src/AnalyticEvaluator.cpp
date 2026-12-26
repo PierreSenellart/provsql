@@ -4,6 +4,7 @@
  *        See @c AnalyticEvaluator.h for the full docstring.
  */
 #include "AnalyticEvaluator.h"
+#include "OperandSharing.h"
 
 #include <algorithm>
 #include <cmath>
@@ -265,22 +266,13 @@ unsigned runCategoricalCmpResolver(GenericCircuit &gc)
   return resolved;
 }
 
-unsigned runAnalyticEvaluator(GenericCircuit &gc)
+unsigned runAnalyticEvaluator(GenericCircuit &gc, gate_t root)
 {
   unsigned resolved = 0;
-  const auto nb = gc.getNbGates();
+  const OperandSharing sharing(gc, root);
 
-  /* Snapshot the cmp-gate ids so in-place rewrites don't affect the
-   * iteration: same pattern as @c runRangeCheck. */
-  std::vector<gate_t> cmps;
-  for (std::size_t i = 0; i < nb; ++i) {
-    auto g = static_cast<gate_t>(i);
-    if (gc.getGateType(g) == gate_cmp)
-      cmps.push_back(g);
-  }
-
-  for (gate_t c : cmps) {
-    if (gc.getGateType(c) != gate_cmp) continue;
+  for (gate_t c : sharing.comparisons()) {
+    if (gc.getGateType(c) != gate_cmp || sharing.usedElsewhere(c)) continue;
     double p = tryAnalyticDecide(gc, c);
     if (!std::isnan(p)) {
       /* Clamp to [0, 1] defensively: floating-point CDF roundoff

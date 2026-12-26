@@ -4,6 +4,7 @@
  *        See @c RangeCheck.h for the full docstring.
  */
 #include "RangeCheck.h"
+#include "OperandSharing.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1057,40 +1058,11 @@ static double decideDiscreteEquality(
 
 unsigned runDiscreteEqualityResolver(GenericCircuit &gc, gate_t root)
 {
-  /* References to each gate from the circuit under the root */
-  std::unordered_map<gate_t, unsigned> references;
-  std::vector<gate_t> cmps;
-  {
-    std::unordered_set<gate_t> seen;
-    std::vector<gate_t> todo{root};
-    while (!todo.empty()) {
-      const gate_t g = todo.back(); todo.pop_back();
-      if (!seen.insert(g).second) continue;
-      if (gc.getGateType(g) == gate_cmp) cmps.push_back(g);
-      for (gate_t w : gc.getWires(g)) { ++references[w]; todo.push_back(w); }
-    }
-  }
-
-  /* Whether a random part of what cmp compares is used elsewhere */
-  const auto shared = [&](gate_t cmp) {
-    std::unordered_map<gate_t, unsigned> inside;
-    std::unordered_set<gate_t> seen;
-    std::vector<gate_t> todo{cmp};
-    while (!todo.empty()) {
-      const gate_t g = todo.back(); todo.pop_back();
-      if (!seen.insert(g).second) continue;
-      for (gate_t w : gc.getWires(g)) { ++inside[w]; todo.push_back(w); }
-    }
-    for (const auto &[g, n] : inside)
-      if (gc.getGateType(g) != gate_value && references.at(g) > n)
-        return true;
-    return false;
-  };
-
+  const OperandSharing sharing(gc, root);
   std::unordered_map<gate_t, DiracMapOpt> dirac_cache;
   std::unordered_map<gate_t, std::unordered_set<gate_t> > leaf_cache;
   unsigned resolved = 0;
-  for (gate_t c : cmps) {
+  for (gate_t c : sharing.comparisons()) {
     bool ok = false;
     const ComparisonOperator op = cmpOpFromOid(gc.getInfos(c).first, ok);
     if (!ok || (op != ComparisonOperator::EQ && op != ComparisonOperator::NE))
@@ -1099,7 +1071,7 @@ unsigned runDiscreteEqualityResolver(GenericCircuit &gc, gate_t root)
     if (wires.size() != 2) continue;
     const double p = decideDiscreteEquality(gc, wires[0], wires[1], op,
                                             dirac_cache, leaf_cache);
-    if (std::isnan(p) || shared(c)) continue;
+    if (std::isnan(p) || sharing.usedElsewhere(c)) continue;
     gc.resolveCmpToBernoulli(c, p);
     ++resolved;
   }

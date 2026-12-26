@@ -828,7 +828,11 @@ The chain (in order) :
   ``provsql.simplify_on_load`` is on.
 - :cfunc:`runHybridDecomposer` (gated by ``provsql.hybrid_evaluation``) :
   base-RV-footprint partitioning + per-island marginalisation for
-  continuous-RV cmps (see the hybrid section below).
+  continuous-RV cmps (see the hybrid section below).  For the moment
+  path and the methods that sample the circuit (``monte-carlo``,
+  ``stopping-rule``, ``relative``, ``additive``), only the islands with a
+  closed form are resolved: the accuracy of a joint table sampled
+  beforehand would bound that of the method.
 - :cfunc:`runAnalyticEvaluator` : closed-form CDF for trivial RV cmp
   shapes (singleton bare ``gate_rv`` vs ``gate_value`` via the
   family's ``Distribution::cdf``, or two bare RVs decided in
