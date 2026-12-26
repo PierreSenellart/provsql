@@ -1,0 +1,8 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement except directly in the SET and WHERE clauses of an UPDATE or a DELETE
+id|tok
+2|
+(1 row)

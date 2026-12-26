@@ -36432,6 +36432,170 @@ static void restore_insert_source_types(const constants_t *constants,
   }
 }
 
+/** @brief Context for @c dml_sources_walk. */
+typedef struct dml_sources_ctx {
+  const constants_t *constants;
+  Query *q;           ///< The data-modifying statement
+  List *outer_ctes;   ///< CTEs of the query around it, if it is itself a CTE
+  Bitmapset *tracked; ///< Entries of its range table with a provsql column
+} dml_sources_ctx;
+
+/** @brief Refuse a @c provenance() call of a data-modifying statement that
+ *  cannot be given the provenance of the row. */
+static void refuse_dml_provenance(const char *what) {
+  provsql_unsupported_hint(
+    PROVSQL_GAP, "provenance-in-data-modification",
+    "Compute the values in a SELECT first, storing them in a table.",
+    "provenance() is not supported in a data-modifying statement %s", what);
+}
+
+/** @brief The @c provsql column of the relation @p r, 0 if it has none. */
+static AttrNumber provsql_attribute(const constants_t *constants,
+                                    RangeTblEntry *r) {
+  AttrNumber a;
+  if (r->rtekind != RTE_RELATION || r->relkind == RELKIND_VIEW)
+    return 0;
+  a = get_attnum(r->relid, PROVSQL_COLUMN_NAME);
+  return a > 0 && get_atttype(r->relid, a) == constants->OID_TYPE_UUID ? a : 0;
+}
+
+/**
+ * @brief Collect the tracked relations of the join tree of a data-modifying
+ *        statement, refusing the sources whose rows have a provenance that
+ *        this statement does not compute.
+ *
+ * @param node      Join tree node.
+ * @param nullable  Whether an outer join may pad the rows of @p node.
+ * @param ctx       The statement, and the relations found.
+ */
+static void dml_sources_walk(Node *node, bool nullable, dml_sources_ctx *ctx) {
+  if (node == NULL)
+    return;
+  if (IsA(node, FromExpr)) {
+    ListCell *lc;
+    foreach (lc, ((FromExpr *)node)->fromlist)
+      dml_sources_walk((Node *)lfirst(lc), nullable, ctx);
+  } else if (IsA(node, JoinExpr)) {
+    JoinExpr *je = (JoinExpr *)node;
+    dml_sources_walk(je->larg, nullable || je->jointype == JOIN_RIGHT ||
+                     je->jointype == JOIN_FULL, ctx);
+    dml_sources_walk(je->rarg, nullable || je->jointype == JOIN_LEFT ||
+                     je->jointype == JOIN_FULL, ctx);
+  } else if (IsA(node, RangeTblRef)) {
+    Index rteid = ((RangeTblRef *)node)->rtindex;
+    RangeTblEntry *r = rt_fetch(rteid, ctx->q->rtable);
+
+    if (provsql_attribute(ctx->constants, r) != 0) {
+      if (nullable)
+        refuse_dml_provenance("with a tracked relation on the null-padded "
+                              "side of an outer join");
+      ctx->tracked = bms_add_member(ctx->tracked, rteid);
+    } else if (r->rtekind == RTE_SUBQUERY) {
+      if (r->subquery != NULL && !is_inert_subselect(r->subquery) &&
+          has_provenance(ctx->constants, r->subquery))
+        refuse_dml_provenance("that reads a subquery or a view over a "
+                              "tracked relation");
+    } else if (r->rtekind == RTE_CTE) {
+      List *ctes = r->ctelevelsup == 0 ? ctx->q->cteList : ctx->outer_ctes;
+      ListCell *lc;
+      foreach (lc, ctes) {
+        CommonTableExpr *cte = (CommonTableExpr *)lfirst(lc);
+        if (strcmp(cte->ctename, r->ctename) == 0 &&
+            has_provenance(ctx->constants, (Query *)cte->ctequery))
+          refuse_dml_provenance("that reads a WITH query over a tracked "
+                                "relation");
+      }
+    }
+  }
+}
+
+/** @brief Require the @c SELECT privilege on the relation @p r, whose token
+ *  the data-modifying statement @p q now reads. */
+static void require_token_select(Query *q, RangeTblEntry *r) {
+  AclMode *perms;
+#if PG_VERSION_NUM >= 160000
+  if (r->perminfoindex == 0)
+    return;
+  perms = &list_nth_node(RTEPermissionInfo, q->rteperminfos,
+                         r->perminfoindex - 1)->requiredPerms;
+#else
+  perms = &r->requiredPerms;
+#endif
+  /* PostgreSQL has added the row-level security policies already, those of
+   * SELECT only if the statement was reading the relation. */
+  if (q->hasRowSecurity && !(*perms & ACL_SELECT))
+    refuse_dml_provenance("on a table with row-level security, unless the "
+                          "statement reads a column of the table");
+  *perms |= ACL_SELECT;
+}
+
+/**
+ * @brief Give @c provenance() its value in a data-modifying statement.
+ *
+ * These statements are not rewritten, and the calls left in them return the
+ * semiring one at run time, which is wrong for a row of a tracked relation.
+ *
+ * In the @c SET and @c WHERE clauses of an @c UPDATE or a @c DELETE,
+ * @c provenance() is the provenance of the row, before the statement: the
+ * token of the row of the modified table, times those of the rows it is
+ * joined with.  Any other call is refused, including those in @c RETURNING:
+ * the triggers that track updates change the tokens after its evaluation.
+ *
+ * @param constants   Extension OID cache.
+ * @param q           The statement; modified in place.
+ * @param outer_ctes  CTEs of the query around it, if it is itself a CTE.
+ */
+static void rewrite_dml_provenance(const constants_t *constants, Query *q,
+                                   List *outer_ctes) {
+  if (!calls_provenance_walker((Node *)q, (void *)constants))
+    return;
+
+  if ((q->commandType == CMD_UPDATE || q->commandType == CMD_DELETE) &&
+      (provenance_function_walker((Node *)q->targetList, (void *)constants) ||
+       provenance_function_walker((Node *)q->jointree, (void *)constants))) {
+    dml_sources_ctx sources = {constants, q, outer_ctes, NULL};
+    provenance_mutator_context mc;
+    List *atts = NIL;
+    int rteid = -1;
+
+    dml_sources_walk((Node *)q->jointree, false, &sources);
+    while ((rteid = bms_next_member(sources.tracked, rteid)) >= 0) {
+      RangeTblEntry *r = rt_fetch(rteid, q->rtable);
+      require_token_select(q, r);
+      atts = lappend(atts, make_provenance_attribute(
+                       constants, q, r, rteid, provsql_attribute(constants, r)));
+    }
+
+    memset(&mc, 0, sizeof(mc));
+    mc.constants = constants;
+    mc.provsql = atts == NIL
+      ? (Expr *)uuid_const_gate(constants->OID_FUNCTION_GATE_ONE, constants)
+      : make_row_token(constants, atts, SR_TIMES);
+    q->targetList = (List *)expression_tree_mutator(
+      (Node *)q->targetList, provenance_mutator, &mc);
+    q->jointree = (FromExpr *)expression_tree_mutator(
+      (Node *)q->jointree, provenance_mutator, &mc);
+  }
+
+  if (provenance_function_walker((Node *)q->returningList, (void *)constants))
+    refuse_dml_provenance("in RETURNING");
+  if (calls_provenance_walker((Node *)q, (void *)constants))
+    refuse_dml_provenance("except directly in the SET and WHERE clauses of "
+                          "an UPDATE or a DELETE");
+}
+
+/** @brief Apply @c rewrite_dml_provenance to the data-modifying statements in
+ *  the @c WITH clause of @p q. */
+static void rewrite_dml_ctes_provenance(const constants_t *constants,
+                                        Query *q) {
+  ListCell *lc;
+  foreach (lc, q->cteList) {
+    Query *sub = (Query *)((CommonTableExpr *)lfirst(lc))->ctequery;
+    if (IsA(sub, Query) && sub->commandType != CMD_SELECT)
+      rewrite_dml_provenance(constants, sub, q->cteList);
+  }
+}
+
 /**
  * @brief Propagate provenance through INSERT ... SELECT.
  *
@@ -37377,6 +37541,12 @@ static PlannedStmt *provsql_planner(Query *q,
     }
   }
 
+  if (q->cteList != NIL && q->hasModifyingCTE && provsql_active) {
+    const constants_t constants = get_constants(false);
+    if (constants.ok)
+      rewrite_dml_ctes_provenance(&constants, q);
+  }
+
   if (q->commandType == CMD_INSERT && q->rtable && provsql_active) {
     const constants_t constants = get_constants(false);
     if (constants.ok) {
@@ -37404,15 +37574,31 @@ static PlannedStmt *provsql_planner(Query *q,
       }
       rewrite_dml_rv_surface(&constants, q);
       process_insert_select(&constants, q);
+      /* What is left of the calls to provenance() outside the source of the
+       * rows; in a VALUES, they stand for a row of untracked data. */
+      if (provenance_function_walker((Node *)q->returningList,
+                                     (void *)&constants))
+        refuse_dml_provenance("in RETURNING");
+      if (provenance_function_walker((Node *)q->onConflict,
+                                     (void *)&constants))
+        refuse_dml_provenance("in ON CONFLICT");
+      if (calls_provenance_walker((Node *)q->cteList, (void *)&constants))
+        refuse_dml_provenance("in a WITH clause before INSERT; write it after "
+                              "INSERT INTO, before the SELECT");
     }
-  } else if (q->commandType == CMD_UPDATE && q->rtable && provsql_active) {
-    /* An UPDATE gets no provenance rewriting (data-modification tracking is
-     * done by the statement triggers), but its SET expressions are a value
+  } else if (q->commandType != CMD_SELECT &&
+             q->commandType != CMD_UTILITY && q->rtable && provsql_active) {
+    /* An UPDATE, a DELETE or a MERGE gets no provenance rewriting but for the
+     * calls to provenance() (data-modification tracking is done by the
+     * statement triggers).  The SET expressions of an UPDATE are a value
      * position like an INSERT's, so the RV surface there needs the same
      * lowering. */
     const constants_t constants = get_constants(false);
-    if (constants.ok)
-      rewrite_dml_rv_surface(&constants, q);
+    if (constants.ok) {
+      rewrite_dml_provenance(&constants, q, NIL);
+      if (q->commandType == CMD_UPDATE)
+        rewrite_dml_rv_surface(&constants, q);
+    }
   } else if (q->commandType == CMD_SELECT) {
     /* No rtable check here: a FROM-less SELECT (e.g.
      *   SELECT 1 WHERE normal(0,1) > 2)

@@ -10,3 +10,6 @@ test: recursive continuous_recursive_cte btw_recursive btw_hops casestudy7 absor
 # (RegisterCustomRmgr, PG15+): it checks the store as a whole, so it runs
 # alone.
 test: wal_logging
+
+# provenance() in MERGE (PG15+)
+test: provenance_merge

@@ -353,6 +353,11 @@ tables, for instance to build a mapping. Call ``provenance()`` in the
 ``FROM`` clause, it is not the provenance of the row, but
 :sqlfunc:`gate_one`.
 
+In the ``SET`` and ``WHERE`` clauses of an ``UPDATE`` or a ``DELETE``,
+``provenance()`` is the provenance of the row before the statement, multiplied
+by that of the tracked rows it is joined with. It is refused elsewhere in these
+statements, such as in ``RETURNING`` or in a subquery, and in ``MERGE``.
+
 A row that no provenance-tracked relation contributes to is present in
 every possible world, and its provenance is the semiring one,
 :sqlfunc:`gate_one`. This holds for the untracked rows of a query over

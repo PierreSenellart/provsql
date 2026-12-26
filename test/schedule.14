@@ -10,6 +10,9 @@ test: update_undo
 # One update gate per transaction, and undo() at that granularity
 test: transaction_token
 
+# provenance() in the statements that are tracked
+test: provenance_dml_tracking
+
 # Without superuser rights
 test: ordinary_user_updates
 

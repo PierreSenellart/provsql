@@ -1,0 +1,31 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+id|p|prob|gate
+1||0.0000|monus
+1|0.5000|0.5000|times
+2||0.5000|input
+3||0.5000|input
+(4 rows)
+id|p|prob|gate
+1||0.0000|monus
+1|0.5000|0.5000|times
+2||0.0000|monus
+2||0.8000|times
+3||0.5000|input
+(5 rows)
+id|p|prob|gate
+1|0.5000|0.0000|monus
+1||0.0000|monus
+2||0.0000|monus
+2||0.0000|monus
+3||0.5000|input
+(5 rows)
+id|p|prob|gate
+1||0.0000|monus
+1|0.5000|0.5000|monus
+2||0.0000|monus
+2||0.8000|monus
+3||0.5000|input
+(5 rows)

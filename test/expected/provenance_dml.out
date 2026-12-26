@@ -1,0 +1,55 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+add_provenance
+
+(1 row)
+id|p
+1|0.2000
+2|0.4000
+3|0.6000
+(3 rows)
+id|p
+1|0.1000
+2|0.2000
+3|0.6000
+(3 rows)
+id|p
+1|0.2000
+2|0.4000
+3|0.6000
+(3 rows)
+count
+3
+(1 row)
+id
+1
+3
+(2 rows)
+remove_provenance
+
+(1 row)
+id|prob
+1|0.9000
+2|0.4000
+(2 rows)
+id|p
+1|0.9000
+(1 row)
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in RETURNING
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in RETURNING
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in RETURNING
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in ON CONFLICT
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement except directly in the SET and WHERE clauses of an UPDATE or a DELETE
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement that reads a subquery or a view over a tracked relation
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement except directly in the SET and WHERE clauses of an UPDATE or a DELETE
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement with a tracked relation on the null-padded side of an outer join
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement that reads a WITH query over a tracked relation
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement in a WITH clause before INSERT; write it after INSERT INTO, before the SELECT
+ERROR:  permission denied for table pd_a
+ERROR:  ProvSQL: provenance() is not supported in a data-modifying statement on a table with row-level security, unless the statement reads a column of the table
+id|p
+1|6.3000
+2|0.4000
+(2 rows)
