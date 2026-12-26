@@ -1069,6 +1069,18 @@ std::string BooleanCircuit::TseytinCNF(gate_t g, bool display_prob, bool mapping
   return oss.str();
 }
 
+std::string BooleanCircuit::inputName(gate_t g) const {
+  std::string u = getUUID(g);
+  if(u.empty())
+    u = "v" + std::to_string(
+      static_cast<std::underlying_type<gate_t>::type>(g) + 1);
+  return u;
+}
+
+gate_t BooleanCircuit::copyInput(gate_t g, dDNNF &dd) const {
+  return dd.setGate(inputName(g), BooleanGate::IN, getProb(g));
+}
+
 std::vector<BooleanCircuit::CNFInputMapping>
 BooleanCircuit::tseytinVariableMapping() const {
   std::vector<CNFInputMapping> mapping;
@@ -1276,9 +1288,7 @@ dDNNF BooleanCircuit::parsePaniniDD(const std::string &outfilename) const {
       //       correct weighted model count.
       size_t var_idx = static_cast<size_t>(var) - 1;
       if (var_idx < gates.size() && gates[var_idx] == BooleanGate::IN) {
-        gate_t pos_lit = dnnf.setGate(
-            getUUID(static_cast<gate_t>(var_idx)),
-            BooleanGate::IN, prob[var_idx]);
+        gate_t pos_lit = copyInput(static_cast<gate_t>(var_idx), dnnf);
         gate_t neg_lit = dnnf.setGate(BooleanGate::NOT);
         dnnf.addWire(neg_lit, pos_lit);
         gate_t and_t = dnnf.setGate(BooleanGate::AND);
@@ -1606,8 +1616,7 @@ dDNNF BooleanCircuit::parseDDNNF(std::istream &in,
       auto and_gate=dnnf.setGate(std::to_string(i), BooleanGate::AND);
       auto [is_in, in_gate] = resolveVar(leaf);
       if(is_in) {
-        auto pid = static_cast<std::underlying_type<gate_t>::type>(in_gate);
-        auto leaf_gate = dnnf.setGate(getUUID(in_gate), BooleanGate::IN, prob[pid]);
+        auto leaf_gate = copyInput(in_gate, dnnf);
         if(leaf<0) {
           auto not_gate = dnnf.setGate(BooleanGate::NOT);
           dnnf.addWire(not_gate, leaf_gate);
@@ -1657,8 +1666,7 @@ dDNNF BooleanCircuit::parseDDNNF(std::istream &in,
         dnnf.addWire(and_gate, id2);
         for(auto leaf : decisions) {
           auto in_gate = resolveVar(leaf).second;
-          auto pid = static_cast<std::underlying_type<gate_t>::type>(in_gate);
-          auto leaf_gate = dnnf.setGate(getUUID(in_gate), BooleanGate::IN, prob[pid]);
+          auto leaf_gate = copyInput(in_gate, dnnf);
           if(leaf<0) {
             auto not_gate = dnnf.setGate(BooleanGate::NOT);
             dnnf.addWire(not_gate, leaf_gate);
@@ -2178,10 +2186,7 @@ gate_t BooleanCircuit::interpretAsDDInternal(gate_t g, std::set<gate_t> &seen, d
     if(seen.find(g)!=seen.end())
       throw CircuitException("Not an independent circuit");
     seen.insert(g);
-    if(getUUID(g).empty())
-      dg = dd.setGate(BooleanGate::IN, getProb(g));
-    else
-      dg = dd.setGate(getUUID(g), BooleanGate::IN, getProb(g));
+    dg = copyInput(g, dd);
     break;
 
   case BooleanGate::MULIN:
@@ -2217,9 +2222,7 @@ gate_t BooleanCircuit::interpretCertifiedIsland(gate_t root,
       if(seen.find(g) != seen.end())
         throw CircuitException("Not an independent circuit");
       seen.insert(g);
-      val[g] = getUUID(g).empty()
-               ? dd.setGate(BooleanGate::IN, getProb(g))
-               : dd.setGate(getUUID(g), BooleanGate::IN, getProb(g));
+      val[g] = copyInput(g, dd);
       stack.pop_back();
       continue;
     }

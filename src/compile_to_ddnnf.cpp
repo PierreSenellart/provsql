@@ -60,13 +60,13 @@ Datum compile_to_ddnnf(PG_FUNCTION_ARGS)
     BooleanCircuit c = getBooleanCircuit(*token, root);
     c.rewriteMultivaluedGates();
 
-    // Map each input's UUID to its Tseytin-CNF variable (gate id + 1),
+    // Map each input's name (its UUID, if any) to its Tseytin-CNF variable (gate id + 1),
     // the same numbering tseytin_cnf / tseytin_cnf_mapping use. Passing
     // this into toNNF makes the NNF's input variables agree with the
     // CNF even when an external compiler renumbered them internally.
     std::unordered_map<std::string, int> uuid2var;
     for(gate_t in : c.getInputs())
-      uuid2var[c.getUUID(in)] =
+      uuid2var[c.inputName(in)] =
         static_cast<int>(static_cast<std::underlying_type<gate_t>::type>(in)) + 1;
     auto var_of_uuid = [&uuid2var](const std::string &u) -> int {
       auto it = uuid2var.find(u);

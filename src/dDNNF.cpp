@@ -947,7 +947,8 @@ std::string dDNNF::toDot() const
       // via /api/leaf/<uuid> (same behaviour as input gates in the
       // provenance circuit). The short prefix on the label is purely
       // for the in-circle text.
-      tooltip = u;
+      if(nameKind(g) == UUID_NAME)
+        tooltip = u;
       break;
     }
     default:

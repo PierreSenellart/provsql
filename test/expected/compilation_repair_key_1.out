@@ -1,0 +1,19 @@
+\set ECHO none
+add_provenance
+
+(1 row)
+repair_key
+
+(1 row)
+remove_provenance
+
+(1 row)
+k|no_uuid|same_variables
+1|2|t
+2|4|t
+(2 rows)
+k|treedec
+1|0.762500
+2|0.665625
+(2 rows)
+SKIPPING: d4 not available

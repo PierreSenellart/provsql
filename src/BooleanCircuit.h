@@ -761,6 +761,27 @@ struct CNFInputMapping {
 std::vector<CNFInputMapping> tseytinVariableMapping() const;
 
 /**
+ * @brief Name of an input gate in the d-DNNFs built from this circuit.
+ *
+ * Its UUID or, for the inputs @c rewriteMultivaluedGates() creates, which
+ * have none, @c "v" followed by the variable of @c tseytinVariableMapping().
+ * Gates of a @c dDNNF are identified by name: named by their empty UUID,
+ * these inputs would all be one gate, with one probability.
+ *
+ * @param g  An @c IN gate of this circuit.
+ * @return   A name no other input has.
+ */
+std::string inputName(gate_t g) const;
+
+/**
+ * @brief Create in @p dd, if not there yet, the counterpart of an input.
+ * @param g   An @c IN gate of this circuit.
+ * @param dd  The d-DNNF under construction.
+ * @return    The gate of @p dd named @c inputName(g).
+ */
+gate_t copyInput(gate_t g, dDNNF &dd) const;
+
+/**
  * @brief Serialise the sub-circuit at @p g in d4's BC-S1.2 circuit format.
  *
  * Emits the Boolean circuit directly (inputs as @c "I" declarations,
