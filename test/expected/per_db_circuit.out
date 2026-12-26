@@ -19,3 +19,18 @@ aux_dir_gone
 files_still_open
 0
 (1 row)
+NOTICE:  ProvSQL: schema "provsql" is not in your default search_path (currently: "$user", public).
+NOTICE:  ProvSQL operators and functions are resolved through search_path. Run "SELECT provsql.setup_search_path();" to add it, or set it manually (e.g. ALTER DATABASE provsql_test_moved SET search_path = "$user", public, provsql).
+add_provenance
+
+(1 row)
+remove_provenance
+
+(1 row)
+x|p
+1|0.25
+2|0.5
+(2 rows)
+old_files_still_open
+0
+(1 row)

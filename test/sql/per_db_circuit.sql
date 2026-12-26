@@ -60,3 +60,54 @@ FROM (SELECT split_part(pg_read_file('postmaster.pid'), E'\n', 1) AS pid) postma
             THEN pg_read_file('/proc/' || child || '/maps', 0, 10000000, true)
        END,
        '/base/' || :'aux_oid' || '/', 'g');
+
+-- Test 4: after a change of tablespace, the worker uses the moved files, not
+-- the deleted originals, where what is written would be lost
+SET client_min_messages = WARNING;
+DROP DATABASE IF EXISTS provsql_test_moved;
+DROP TABLESPACE IF EXISTS provsql_test_ts;
+RESET client_min_messages;
+SET allow_in_place_tablespaces = on;
+CREATE TABLESPACE provsql_test_ts LOCATION '';
+CREATE DATABASE provsql_test_moved;
+SELECT oid::text AS moved_oid
+FROM pg_database
+WHERE datname = 'provsql_test_moved' \gset
+
+\c provsql_test_moved
+SET client_min_messages = WARNING;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION provsql;
+SET search_path TO public, provsql;
+CREATE TABLE t (x int);
+SELECT add_provenance('t');
+INSERT INTO t VALUES (1);
+DO $$ BEGIN PERFORM set_prob(provenance(), 0.25) FROM t; END $$;
+
+\c contrib_regression
+ALTER DATABASE provsql_test_moved SET TABLESPACE provsql_test_ts;
+
+\c provsql_test_moved
+SET search_path TO public, provsql;
+INSERT INTO t VALUES (2);
+DO $$ BEGIN PERFORM set_prob(provenance(), 0.5) FROM t WHERE x = 2; END $$;
+CREATE TABLE r AS SELECT x, probability_evaluate(provenance()) AS p FROM t;
+SELECT remove_provenance('r');
+SELECT x, p FROM r ORDER BY x;
+
+\c contrib_regression
+SELECT count(*) AS old_files_still_open
+FROM (SELECT split_part(pg_read_file('postmaster.pid'), E'\n', 1) AS pid) postmaster,
+     regexp_split_to_table(
+       trim(pg_read_file('/proc/' || pid || '/task/' || pid || '/children',
+                         0, 1000000, true)), ' ') AS child,
+     regexp_matches(
+       CASE WHEN encode(pg_read_binary_file('/proc/' || child || '/cmdline',
+                                            0, 1000, true), 'escape')
+                 LIKE '%ProvSQL MMap%'
+            THEN pg_read_file('/proc/' || child || '/maps', 0, 10000000, true)
+       END,
+       '/base/' || :'moved_oid' || '/', 'g');
+
+DROP DATABASE provsql_test_moved;
+DROP TABLESPACE provsql_test_ts;

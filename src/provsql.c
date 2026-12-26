@@ -69,12 +69,15 @@
 #include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "mb/pg_wchar.h"                 /* pg_mbcliplen */
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #if PG_VERSION_NUM >= 120000
 #include "utils/float.h"                /* get_float8_infinity (moved out of builtins.h in PG12) */
 #endif
 #include "parser/parsetree.h"
+#include "storage/lmgr.h"
 #include "storage/lwlock.h"
+#include "storage/procarray.h"
 #include "storage/shmem.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
@@ -85,6 +88,8 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_cast.h"
 #include "commands/createas.h"
+#include "commands/dbcommands.h"
+#include "commands/tablespace.h"
 #include "executor/spi.h"
 #include "tcop/utility.h"
 #include "tcop/tcopprot.h"             /* pg_parse_query, pg_analyze_and_rewrite_fixedparams */
@@ -38164,6 +38169,64 @@ static void add_provenance_output(const constants_t *constants, Query *q) {
 }
 
 /**
+ * @brief Close the circuit store of a database about to change tablespace.
+ *
+ * @c ALTER @c DATABASE @c ... @c SET @c TABLESPACE copies the files of the
+ * database, then deletes the originals.  A worker keeping these open would go
+ * on writing to them, and all it writes would be lost when it stops.
+ *
+ * The store must be closed once no session can write to it any more, and
+ * before the copy: the lock and the wait for the other sessions are those of
+ * PostgreSQL, taken here first.  Where the command is going to be refused, or
+ * to do nothing, this is left to PostgreSQL.
+ */
+static void provsql_close_moved_store(AlterDatabaseStmt *stmt,
+                                      ProcessUtilityContext context) {
+  const char *tablespace = NULL;
+  ListCell   *lc;
+  HeapTuple   tuple;
+  Oid         db_oid, src_tablespace;
+  int         nbackends, nprepared;
+
+  foreach (lc, stmt->options) {
+    DefElem *option = (DefElem *)lfirst(lc);
+    if (strcmp(option->defname, "tablespace") == 0 && option->arg != NULL)
+      tablespace = strVal(option->arg);
+  }
+  if (tablespace == NULL || context != PROCESS_UTILITY_TOPLEVEL ||
+      IsTransactionBlock())
+    return;
+
+  db_oid = get_database_oid(stmt->dbname, true);
+  if (!OidIsValid(db_oid) || db_oid == MyDatabaseId ||
+#if PG_VERSION_NUM >= 160000
+      !object_ownercheck(DatabaseRelationId, db_oid, GetUserId())
+#else
+      !pg_database_ownercheck(db_oid, GetUserId())
+#endif
+      )
+    return;
+
+  LockSharedObject(DatabaseRelationId, db_oid, 0, AccessExclusiveLock);
+
+  tuple = SearchSysCache1(DATABASEOID, ObjectIdGetDatum(db_oid));
+  if (!HeapTupleIsValid(tuple))
+    return;
+  src_tablespace = ((Form_pg_database)GETSTRUCT(tuple))->dattablespace;
+  ReleaseSysCache(tuple);
+  if (get_tablespace_oid(tablespace, true) == src_tablespace)
+    return;
+
+  if (CountOtherDBBackends(db_oid, &nbackends, &nprepared))
+    ereport(ERROR,
+            (errcode(ERRCODE_OBJECT_IN_USE),
+             errmsg("database \"%s\" is being accessed by other users",
+                    stmt->dbname)));
+
+  provsql_store_close(db_oid);
+}
+
+/**
  * @brief A materialized view over tracked relations gets the provenance of
  *        its rows, as a table created from the same query does.
  *
@@ -38223,6 +38286,9 @@ static void provsql_ProcessUtility(
   bool               saved_in_refresh = provsql_in_matview_refresh;
 
   provsql_ProcessUtility_capture(parsetree, &cap);
+
+  if (parsetree != NULL && IsA(parsetree, AlterDatabaseStmt))
+    provsql_close_moved_store((AlterDatabaseStmt *)parsetree, context);
 
   /* A materialized view: its provenance column, and the query filling it.
    * A REFRESH runs utility statements of its own (the ANALYZE of

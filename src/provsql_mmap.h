@@ -118,9 +118,11 @@ void provsql_store_flush(void);
  * @brief Have the worker close the store of the database @p db_oid, if open.
  *
  * Returns once it is closed.  Called when the database is about to be
- * dropped: the worker would otherwise keep the deleted files open, and with
- * them their disk space and, on file systems that keep the deleted files of a
- * process under another name (NFS, FUSE), the directory of the database.
+ * dropped or moved to another tablespace: the worker would otherwise keep the
+ * deleted files open.  For a dropped database, this would retain their disk
+ * space and, on file systems that keep the deleted files of a process under
+ * another name (NFS, FUSE), the directory of the database; for a moved one,
+ * what is written afterwards would be lost.
  */
 void provsql_store_close(Oid db_oid);
 

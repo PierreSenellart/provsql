@@ -652,8 +652,9 @@ static void send_circuit(const MMappedCircuit *circuit,
 static void dispatch(char c, Oid db_oid, Oid db_tablespace)
 {
     if(c=='D') {
-      /* The database is about to be dropped: close its circuit, without
-         opening it if it is not open, and say so. */
+      /* The files of the database are about to be deleted (it is dropped, or
+         changes tablespace): close its circuit, without opening it if it is
+         not open, and say so. */
       closeCircuit(db_oid);
 
       char ack = 1;
