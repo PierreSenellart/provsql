@@ -19,12 +19,18 @@
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <libproc.h>
+#include <malloc/malloc.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #elif defined(__FreeBSD__)
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <unistd.h>
+#endif
+
+#ifdef __GLIBC__
+#include <malloc.h>
 #endif
 
 #if defined(__linux__)
@@ -55,6 +61,11 @@ std::size_t provsql_process_rss(pid_t pid)
     return 0;
   return (std::size_t)resident * (std::size_t)sysconf(_SC_PAGESIZE);
 #elif defined(__APPLE__)
+  /* The footprint rather than the resident size, which still counts the
+   * pages that the allocator has freed until the system needs them */
+  struct rusage_info_v0 ri;
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&ri) == 0)
+    return (std::size_t)ri.ri_phys_footprint;
   struct proc_taskinfo ti;
   if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) != sizeof(ti))
     return 0;
@@ -69,6 +80,15 @@ std::size_t provsql_process_rss(pid_t pid)
 #else
   (void)pid;
   return 0;
+#endif
+}
+
+void provsql_release_free_memory()
+{
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#elif defined(__APPLE__)
+  malloc_zone_pressure_relief(NULL, 0);
 #endif
 }
 

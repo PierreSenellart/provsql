@@ -21,9 +21,6 @@ extern "C" {
 #include <string>
 
 #include <unistd.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 
 #include "process_memory.h"
 
@@ -164,14 +161,12 @@ size_t provsql_memory_used(void)
   if (baseline_rss == 0 ||
       baseline_statement != GetCurrentStatementStartTimestamp())
     return 0;
-#ifdef __GLIBC__
   /* What an evaluation that stopped at the limit has freed stays resident:
    * the next one would stop at once. */
   if (trim_due) {
     trim_due = false;
-    malloc_trim(0);
+    provsql_release_free_memory();
   }
-#endif
   rss = current_rss();
   return rss > baseline_rss ? rss - baseline_rss : 0;
 }
