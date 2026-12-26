@@ -83,6 +83,37 @@ CREATE TABLE ou_tokens AS SELECT provenance() AS token FROM ou_enums;
 SELECT remove_provenance('ou_tokens');
 SELECT row_data FROM ou_tokens, resolve_input(token);
 
+-- Nor one to the type of a mapping that a superuser has on the table
+SET ROLE provsql_test_alice;
+CREATE TABLE ou_retyped(i int, v int);
+SELECT add_provenance('ou_retyped');
+SELECT create_provenance_mapping('ou_retyped_own', 'ou_retyped', 'v', maintained => true);
+RESET ROLE;
+SELECT create_provenance_mapping('ou_retyped_admin', 'ou_retyped', 'v', maintained => true);
+SET ROLE provsql_test_alice;
+INSERT INTO ou_retyped VALUES (1, 1);
+CREATE TYPE ou_value AS (x int);
+CREATE FUNCTION ou_to_int(ou_value) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO provsql_test_user.ou_log VALUES (current_user, 'cast');
+  RETURN ($1).x;
+END $$;
+CREATE CAST (ou_value AS int) WITH FUNCTION ou_to_int(ou_value) AS ASSIGNMENT;
+ALTER TABLE ou_retyped DROP COLUMN v;
+ALTER TABLE ou_retyped ADD COLUMN v ou_value;
+\set VERBOSITY terse
+INSERT INTO ou_retyped(i, v) VALUES (2, ROW(2)::ou_value);
+\set VERBOSITY default
+RESET ROLE;
+SELECT count(*) AS admin_values FROM ou_retyped_admin;
+-- whereas the owner of both tables gets the conversion, with their own rights
+DROP TABLE ou_retyped_admin;
+SET ROLE provsql_test_alice;
+INSERT INTO ou_retyped(i, v) VALUES (3, ROW(3)::ou_value);
+SELECT value FROM ou_retyped_own ORDER BY value;
+SELECT who FROM ou_log WHERE op = 'cast';
+RESET ROLE;
+
 -- No function that runs as the owner of ProvSQL uses a schema where users may
 -- create objects
 SELECT proname FROM pg_proc

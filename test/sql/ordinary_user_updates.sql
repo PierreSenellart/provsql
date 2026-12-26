@@ -117,6 +117,27 @@ SELECT DISTINCT who FROM ouu_log;
 RESET provsql.active;
 SET ROLE provsql_test_dave;
 
+-- Policies that the owner of a table forces on themselves do not hide the
+-- rows of others from the tracking
+RESET ROLE;
+SET ROLE provsql_test_carol;
+CREATE TABLE ouu_forced(i int, who text);
+SELECT add_provenance('ouu_forced');
+INSERT INTO ouu_forced VALUES (1, 'provsql_test_dave');
+CREATE POLICY ouu_own ON ouu_forced USING (who = current_user);
+ALTER TABLE ouu_forced ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ouu_forced FORCE ROW LEVEL SECURITY;
+GRANT ALL ON ouu_forced TO provsql_test_dave;
+RESET ROLE;
+SET ROLE provsql_test_dave;
+SET provsql.update_provenance = on;
+DELETE FROM ouu_forced;
+INSERT INTO ouu_forced VALUES (2, 'provsql_test_dave');
+SET provsql.update_provenance = off;
+SET provsql.active = off;
+SELECT i, get_gate_type(provsql) FROM ouu_forced ORDER BY i;
+RESET provsql.active;
+
 -- The trigger that stamps the log can only serve there
 CREATE TABLE ouu_mine(provsql uuid);
 CREATE TRIGGER ouu_stamp AFTER INSERT ON ouu_mine

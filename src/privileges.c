@@ -51,6 +51,9 @@
 /**
  * @brief Run @p sql through SPI as @p userid, under @p search_path.
  *
+ * Taking the rights of another user is done without the row-level security that
+ * this user forces on their own tables (see @c run_trigger_as_table_owner).
+ *
  * On error, PostgreSQL restores the user and the settings along with the
  * (sub)transaction.
  *
@@ -68,7 +71,8 @@ static void run_as(Oid userid, const char *search_path, const char *sql,
 
   GetUserIdAndSecContext(&save_userid, &save_sec_context);
   SetUserIdAndSecContext(userid,
-                         save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+                         save_sec_context | SECURITY_LOCAL_USERID_CHANGE
+                         | (userid == save_userid ? 0 : SECURITY_NOFORCE_RLS));
   save_nestlevel = NewGUCNestLevel();
   (void) set_config_option("search_path", search_path, PGC_USERSET,
                            PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
@@ -231,8 +235,28 @@ static void insert_into_mapping(Oid mapping, Oid source, const char *format,
          nulls, NULL);
 }
 
+/** @brief The owner of the existing relation @p relid. */
+static Oid relation_owner(Oid relid)
+{
+  HeapTuple tup = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+  Oid       owner;
+
+  if(!HeapTupleIsValid(tup))
+    provsql_error("relation with OID %u does not exist", relid);
+  owner = ((Form_pg_class) GETSTRUCT(tup))->relowner;
+  ReleaseSysCache(tup);
+  return owner;
+}
+
 PG_FUNCTION_INFO_V1(extend_mapping);
-/** @brief Add the (value, token) of a new row to a maintained mapping. */
+/**
+ * @brief Add the (value, token) of a new row to a maintained mapping.
+ *
+ * The owner of the source table may change the type of the mapped column.  The
+ * values are then converted to that of the mapping, unless the mapping belongs
+ * to somebody else: a conversion that the owner of the table defined must not
+ * run with the rights of the owner of the mapping.
+ */
 Datum extend_mapping(PG_FUNCTION_ARGS)
 {
   Oid   argtypes[2] = { get_fn_expr_argtype(fcinfo->flinfo, 2), UUIDOID };
@@ -246,6 +270,17 @@ Datum extend_mapping(PG_FUNCTION_ARGS)
   else
     values[0] = PG_GETARG_DATUM(2);
   values[1] = PG_GETARG_DATUM(3);
+
+  if(get_atttype(PG_GETARG_OID(0), get_attnum(PG_GETARG_OID(0), "value"))
+     != argtypes[0]
+     && relation_owner(PG_GETARG_OID(0)) != relation_owner(PG_GETARG_OID(1)))
+    ereport(ERROR,
+            (errcode(ERRCODE_DATATYPE_MISMATCH),
+             errmsg("cannot extend provenance mapping %s: "
+                    "the type of the mapped column has changed",
+                    get_rel_name(PG_GETARG_OID(0))),
+             errhint("The mapping belongs to another user, who must create it "
+                     "again.")));
 
   insert_into_mapping(PG_GETARG_OID(0), PG_GETARG_OID(1),
                       "INSERT INTO %s(value, provenance) VALUES ($1, $2)",
@@ -369,6 +404,10 @@ Datum table_rows_to_jsonb(PG_FUNCTION_ARGS)
 /**
  * @brief Run trigger function @c provsql.<body> as the owner of the table that
  *        the trigger is on.
+ *
+ * As for a foreign key, the policies that the owner has imposed on themselves
+ * (@c FORCE @c ROW @c LEVEL @c SECURITY) do not apply: they would hide rows
+ * whose provenance has to be updated.
  */
 static Datum run_trigger_as_table_owner(FunctionCallInfo fcinfo,
                                         const char *body)
@@ -394,7 +433,7 @@ static Datum run_trigger_as_table_owner(FunctionCallInfo fcinfo,
   GetUserIdAndSecContext(&save_userid, &save_sec_context);
   SetUserIdAndSecContext(
     ((TriggerData *) fcinfo->context)->tg_relation->rd_rel->relowner,
-    save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+    save_sec_context | SECURITY_LOCAL_USERID_CHANGE | SECURITY_NOFORCE_RLS);
   {
 #if PG_VERSION_NUM >= 120000
     LOCAL_FCINFO(call, 0);

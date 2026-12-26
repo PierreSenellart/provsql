@@ -62,4 +62,11 @@ t
 who
 provsql_test_carol
 (1 row)
+add_provenance
+
+(1 row)
+i|get_gate_type
+1|monus
+2|times
+(2 rows)
 ERROR:  stamp_commit_time only applies to provsql.update_provenance
